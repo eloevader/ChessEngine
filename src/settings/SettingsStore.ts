@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PieceSetId } from '../chess/pieces';
+import type { MoveTag } from '../chess/classifier';
 
 export type AnimationSpeed = 'slow' | 'normal' | 'fast' | 'arcade';
 export type AnimationStyle = 'slide' | 'arc';
 export type SoundPack = 'classic' | 'retro' | 'modern' | 'arcade' | 'soft' | 'lichess' | 'chesscom';
 export type CoordDisplay = 'off' | 'inside' | 'outside' | 'all';
-export type GameMode = 'local' | 'computer' | 'analysis';
+export type GameMode = 'local' | 'computer' | 'analysis' | 'online';
 export type PlayerSide = 'w' | 'b' | 'random';
 export type EngineLevel = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 export type EvalBarPosition = 'left' | 'right' | 'top' | 'bottom';
-export type EngineMode = 'local' | 'wasm';
 
 export interface Settings {
   boardThemeId: string;
@@ -45,15 +45,34 @@ export interface Settings {
   /** Which threats to show when showThreats is on. 'lastMove' = only the
    *  piece that just moved. 'board' = every attack by either side. */
   threatScope: 'lastMove' | 'board';
-  /** Show a small "from"/"to" label on the source and destination
-   *  squares of the last move (chess.com-style). */
-  moveNotationOnBoard: boolean;
-  /** Engine backend: 'local' = WebSocket bridge (stockfish-bridge.js),
-   *  'wasm' = in-browser Stockfish via stockfish.wasm. */
-  engineMode: EngineMode;
+  /** Color highlight for the last-move squares (CSS color value). */
+  lastMoveColor: string;
+  /** Color highlight for pre-move squares (CSS color value). */
+  preMoveColor: string;
+  /** Which move categories to show in analysis/review mode. */
+  reviewEnabledCategories: MoveTag[];
+  /** Personal Lichess API token */
+  lichessToken: string;
+  /** Number of CPU threads Stockfish is allowed to use (1 = single-threaded,
+   *  higher = more parallel search). Requires the multi-threaded Stockfish
+   *  WASM build. Browser needs SharedArrayBuffer (enabled by the COOP/COEP
+   *  headers in public/_headers). */
+  engineThreads: 1 | 2 | 4 | 8;
+  /** How deep Stockfish should search per position. Higher = slower but
+   *  more accurate. */
+  engineDepth: 14 | 18 | 22 | 26;
+  /** Which Stockfish build to use.
+   *  - 'lite'  ( 7 MB, default, fast load)   — lite NNUE, decent accuracy
+   *  - 'full'  (113 MB, opt-in)             — full SFNNv10 net, higher
+   *                                            accuracy especially in
+   *                                            middlegame / tactical
+   *                                            positions
+   *  The 'full' variant is hosted on Cloudflare R2 (chess-stockfish-full
+   *  bucket).  Requires R2_PUBLIC_BASE_URL to be set in src/config/fullEngine.ts
+   *  — otherwise the setting is hidden / disabled. */
 }
 
-const STORAGE_KEY = 'chess-analyzer.settings.v9';
+const STORAGE_KEY = 'chess-analyzer.settings.v14';
 // Older keys we may have used previously. We don't read from them, but we
 // delete them on load so users who upgrade don't get stuck on stale settings.
 const LEGACY_STORAGE_KEYS = [
@@ -64,6 +83,12 @@ const LEGACY_STORAGE_KEYS = [
   'chess-analyzer.settings.v5',
   'chess-analyzer.settings.v6',
   'chess-analyzer.settings.v7',
+  'chess-analyzer.settings.v8',
+  'chess-analyzer.settings.v9',
+  'chess-analyzer.settings.v10',
+  'chess-analyzer.settings.v11',
+  'chess-analyzer.settings.v12',
+  'chess-analyzer.settings.v13',
 ];
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -74,8 +99,6 @@ export const DEFAULT_SETTINGS: Settings = {
   soundEnabled: true,
   soundVolume: 0.6,
   soundPack: 'classic',
-  // (lichess and chesscom packs are also available; the user picks
-  // via the Settings panel)
   coordDisplay: 'outside',
   showLegalMoves: true,
   highlightLastMove: true,
@@ -94,8 +117,12 @@ export const DEFAULT_SETTINGS: Settings = {
   analysisLineCount: 2,
   showThreats: true,
   threatScope: 'lastMove',
-  moveNotationOnBoard: true,
-  engineMode: 'local',
+  lastMoveColor: 'rgba(255, 235, 110, 0.30)',
+  preMoveColor: 'rgba(0, 0, 0, 0.16)',
+  reviewEnabledCategories: ['brilliant', 'great', 'excellent', 'best', 'good', 'inaccuracy', 'miss', 'mistake', 'blunder', 'book'],
+  lichessToken: '',
+  engineThreads: 2,
+  engineDepth: 18,
 };
 
 function loadSettings(): Settings {

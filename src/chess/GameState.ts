@@ -128,6 +128,15 @@ export class GameState {
     }
   }
 
+  moveUci(uci: string): LegalMove | null {
+    try {
+      const result = this.chess.move(uci, { strict: false });
+      return result ? this.toLegalMove(result) : null;
+    } catch {
+      return null;
+    }
+  }
+
   undo(): LegalMove | null {
     const result = this.chess.undo();
     return result ? this.toLegalMove(result) : null;

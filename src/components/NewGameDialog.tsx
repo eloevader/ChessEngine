@@ -4,7 +4,7 @@ import type { GameMode, PlayerSide, EngineLevel } from '../settings/SettingsStor
 
 interface NewGameDialogProps {
   open: boolean;
-  onStart: (config: { mode: GameMode; level?: EngineLevel; side?: PlayerSide; timeMin: number; timeSec: number; increment: number }) => void;
+  onStart: (config: { mode: GameMode; level?: EngineLevel; side?: PlayerSide; opponent?: string; timeMin: number; timeSec: number; increment: number }) => void;
   onCancel: () => void;
 }
 
@@ -44,6 +44,7 @@ export function NewGameDialog({ open, onStart, onCancel }: NewGameDialogProps) {
   const [min, setMin] = useState(3);
   const [sec, setSec] = useState(0);
   const [inc, setInc] = useState(2);
+  const [onlineOpponent, setOnlineOpponent] = useState('');
 
   useEffect(() => {
     if (open) {
@@ -75,6 +76,7 @@ export function NewGameDialog({ open, onStart, onCancel }: NewGameDialogProps) {
       mode: draft.gameMode,
       level: draft.gameMode === 'computer' ? draft.engineLevel : undefined,
       side: draft.gameMode === 'computer' ? draft.playerSide : undefined,
+      opponent: draft.gameMode === 'online' ? onlineOpponent || undefined : undefined,
       timeMin: min,
       timeSec: sec,
       increment: inc,
@@ -93,7 +95,7 @@ export function NewGameDialog({ open, onStart, onCancel }: NewGameDialogProps) {
         <div className="ng-body">
           <section className="ng-section">
             <h3>Mode</h3>
-            <div className="ng-seg three">
+            <div className="ng-seg four">
               <button
                 className={`ng-seg-btn ${draft.gameMode === 'local' ? 'selected' : ''}`}
                 onClick={() => updateDraft({ gameMode: 'local' })}
@@ -106,7 +108,7 @@ export function NewGameDialog({ open, onStart, onCancel }: NewGameDialogProps) {
                 onClick={() => updateDraft({ gameMode: 'computer' })}
               >
                 <span className="ng-seg-label">vs Computer</span>
-                <span className="ng-seg-hint">Stockfish engine</span>
+                <span className="ng-seg-hint">Lichess AI engine</span>
               </button>
               <button
                 className={`ng-seg-btn ${draft.gameMode === 'analysis' ? 'selected' : ''}`}
@@ -115,8 +117,34 @@ export function NewGameDialog({ open, onStart, onCancel }: NewGameDialogProps) {
                 <span className="ng-seg-label">Analysis</span>
                 <span className="ng-seg-hint">No clock, no opponent</span>
               </button>
+              <button
+                className={`ng-seg-btn ${draft.gameMode === 'online' ? 'selected' : ''}`}
+                onClick={() => updateDraft({ gameMode: 'online' })}
+              >
+                <span className="ng-seg-label">Online</span>
+                <span className="ng-seg-hint">Play on Lichess</span>
+              </button>
             </div>
           </section>
+
+          {draft.gameMode === 'online' && (
+            <section className="ng-section">
+              <h3>Online</h3>
+              <div className="ng-row">
+                <label>Opponent</label>
+                <input
+                  className="input-text"
+                  type="text"
+                  placeholder="Lichess username (leave blank for random)"
+                  value={onlineOpponent}
+                  onChange={(e) => setOnlineOpponent(e.target.value)}
+                />
+              </div>
+              <div className="setting-note" style={{ marginTop: 8 }}>
+                You need a Lichess account with a personal API token configured in Settings.
+              </div>
+            </section>
+          )}
 
           {draft.gameMode === 'computer' && (
             <section className="ng-section">

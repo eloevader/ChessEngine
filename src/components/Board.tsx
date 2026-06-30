@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react';
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactElement } from 'react';
 import { BoardSquare } from './BoardSquare';
 import { ArrowLayer } from './ArrowLayer';
@@ -8,7 +8,6 @@ import type { MoveTag } from '../chess/classifier';
 import { useSettings, ANIMATION_DURATIONS_MS } from '../settings/SettingsStore';
 import { pieceImageUrl } from '../chess/pieces';
 import type { Arrow, ArrowColor } from '../chess/threats';
-import { ARROW_COLORS } from '../chess/threats';
 
 interface BoardProps {
   board: (Piece | null)[][];
@@ -47,6 +46,10 @@ interface BoardProps {
   onDropOnSquare: (square: Square) => void;
   onDragEnd: () => void;
   onAnimationDone: () => void;
+  /** Navigate one step backward in move history (e.g. wheel up). */
+  onNavigateBack?: () => void;
+  /** Navigate one step forward in move history (e.g. wheel down). */
+  onNavigateForward?: () => void;
 }
 
 interface DisplaySquare {
@@ -64,10 +67,8 @@ interface TouchDrag {
   size: number;
 }
 
-const TOUCH_LONG_PRESS_MS = 150;
-const TOUCH_SLOP_PX = 8;
 
-export function Board(props: BoardProps) {
+function Board_(props: BoardProps) {
   const settings = useSettings();
   const {
     board,
@@ -94,6 +95,8 @@ export function Board(props: BoardProps) {
     onDropOnSquare,
     onDragEnd,
     onAnimationDone,
+    onNavigateBack,
+    onNavigateForward,
   } = props;
 
   const files = useMemo(
@@ -146,12 +149,22 @@ export function Board(props: BoardProps) {
   const onSquareRightClickRef = useRef(onSquareRightClick);
   onSquareRightClickRef.current = onSquareRightClick;
 
-  /** Find the square under a viewport (clientX, clientY). */
+  /** Find the square under a viewport (clientX, clientY).  Uses
+   *  `elementsFromPoint` (not `elementFromPoint`) so we can walk past
+   *  the SquareHighlights / ArrowLayer SVG overlays that sit above
+   *  the BoardSquares.  We skip <svg> elements entirely (they have no
+   *  `data-square` ancestor) and pick the first ancestor with
+   *  `data-square` from the remaining stack.  Without the explicit
+   *  SVG-skip the topmost SVG would always win the lookup and the
+   *  click would never reach a square. */
   const squareAtClientPoint = useCallback((clientX: number, clientY: number): Square | null => {
-    const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
-    if (!el) return null;
-    const sq = el.closest('[data-square]') as HTMLElement | null;
-    return (sq?.dataset.square as Square | undefined) ?? null;
+    const elements = document.elementsFromPoint(clientX, clientY);
+    for (const el of elements) {
+      if (el.tagName === 'svg') continue; // skip our overlay layers
+      const sq = (el as HTMLElement).closest('[data-square]') as HTMLElement | null;
+      if (sq) return sq.dataset.square as Square;
+    }
+    return null;
   }, []);
 
   // Track right-button mouse globally while a drag is in progress.
@@ -166,7 +179,28 @@ export function Board(props: BoardProps) {
   // `handleSquareRightDown` (not via useEffect), so a fast mousedown →
   // mouseup can never lose the drag — there is no "effect hasn't run
   // yet" window.
-  const DRAG_THRESHOLD_PX = 4;
+  // Right-click is treated as a "color this cell" click UNLESS the
+  // user is clearly dragging to draw an arrow.  Two gates guard against
+  // misclassifying natural hand jitter as a drag:
+  //
+  //   1. A quick right-click (mousedown → mouseup in < 300 ms) is
+  //      ALWAYS a click, regardless of how much the mouse moved.
+  //      This is the dominant case — even a trackpad user can't move
+  //      much in 300 ms, and it stops trackpad-jitter false positives
+  //      cold.
+  //
+  //   2. If the release is slower, the mouse must have moved at least
+  //      20 px from the mousedown point AND landed on a DIFFERENT
+  //      square.  20 px is small enough that a deliberate drag still
+  //      works, but large enough that release-in-place (most clicks)
+  //      never trips it.
+  //
+  // We also don't render the preview arrow at mousedown — only after
+  // the mouse has actually moved past the threshold.  Otherwise the
+  // user sees a "ghost" arrow every time they right-click, which made
+  // it look like arrows were being drawn on plain clicks.
+  const DRAG_THRESHOLD_PX = 20;
+  const QUICK_CLICK_MS = 300;
   const handleSquareRightDown = useCallback(
     (square: Square, e: ReactMouseEvent) => {
       if (e.button !== 2) return;
@@ -181,31 +215,38 @@ export function Board(props: BoardProps) {
       const startX = e.clientX;
       const startY = e.clientY;
       const fromSq = square;
+      const startTime = performance.now();
       let dragged = false;
       let cancelled = false;
 
-      // Live preview state. Stored in a ref + a state var so the
-      // preview layer re-renders as the pointer moves.
-      const draft = { from: fromSq, pointerX: startX, pointerY: startY };
-      arrowDraftRef.current = draft;
-      setArrowDraft(draft);
+      // Do NOT seed arrowDraft here.  Seeding it on mousedown caused
+      // the ArrowLayer to render a "ghost" preview on every plain
+      // right-click.  We only set arrowDraft once the mouse has
+      // actually moved past the drag threshold (see onMove).
 
       const finalize = (clientX: number, clientY: number) => {
         document.removeEventListener('mousemove', onMove);
         document.removeEventListener('mouseup', onUp);
         document.removeEventListener('contextmenu', onContext);
-        if (cancelled) return;
+        if (cancelled) {
+          setArrowDraft(null);
+          arrowDraftRef.current = null;
+          return;
+        }
         const target = squareAtClientPoint(clientX, clientY);
-        if (dragged) {
-          // Drag completed. Only produce an arrow if the user released
-          // over a DIFFERENT square.
+        const elapsed = performance.now() - startTime;
+        const isQuickClick = elapsed < QUICK_CLICK_MS;
+        if (dragged && !isQuickClick) {
+          // Real drag: draw an arrow if the user released over a
+          // DIFFERENT square.  Same-square release after a slow drag
+          // is still a click (don't draw an arrow to the same square).
           if (target && target !== fromSq) {
             onArrowDrawRef.current(fromSq, target, arrowColorRef.current);
+          } else if (target) {
+            onSquareRightClickRef.current(target, arrowColorRef.current);
           }
         } else {
-          // Pointer didn't move past the drag threshold → treat as a
-          // single right-click: fill the target square with the
-          // currently selected color.
+          // Quick click OR slow no-movement release → color the cell.
           if (target) {
             onSquareRightClickRef.current(target, arrowColorRef.current);
           }
@@ -221,10 +262,15 @@ export function Board(props: BoardProps) {
         }
         const dx = ev.clientX - startX;
         const dy = ev.clientY - startY;
-        if (Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) dragged = true;
-        const next = { from: fromSq, pointerX: ev.clientX, pointerY: ev.clientY };
-        arrowDraftRef.current = next;
-        setArrowDraft(next);
+        if (Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
+          dragged = true;
+          // Only NOW show the preview arrow — past the threshold means
+          // the user is clearly dragging, so the ghost arrow is
+          // expected, not confusing.
+          const next = { from: fromSq, pointerX: ev.clientX, pointerY: ev.clientY };
+          arrowDraftRef.current = next;
+          setArrowDraft(next);
+        }
       };
       const onUp = (ev: MouseEvent) => finalize(ev.clientX, ev.clientY);
       const onContext = (ev: MouseEvent) => ev.preventDefault();
@@ -243,21 +289,10 @@ export function Board(props: BoardProps) {
   const [touchDrag, setTouchDrag] = useState<TouchDrag | null>(null);
   const touchDragRef = useRef<TouchDrag | null>(null);
   touchDragRef.current = touchDrag;
-  const longPressTimer = useRef<number | null>(null);
-  const startPoint = useRef<{ x: number; y: number; square: Square; piece: Piece } | null>(null);
   const boardElRef = useRef<HTMLDivElement | null>(null);
-
-  const clearLongPress = useCallback(() => {
-    if (longPressTimer.current !== null) {
-      window.clearTimeout(longPressTimer.current);
-      longPressTimer.current = null;
-    }
-    startPoint.current = null;
-  }, []);
 
   const endTouchDrag = useCallback(
     (dropSquare: Square | null) => {
-      clearLongPress();
       const drag = touchDragRef.current;
       touchDragRef.current = null;
       setTouchDrag(null);
@@ -266,7 +301,7 @@ export function Board(props: BoardProps) {
         else onDragEnd();
       }
     },
-    [clearLongPress, onDropOnSquare, onDragEnd],
+    [onDropOnSquare, onDragEnd],
   );
 
   // Find the board square whose [data-square] element contains the given point.
@@ -327,54 +362,28 @@ export function Board(props: BoardProps) {
     (square: Square, piece: Piece, e: React.TouchEvent) => {
       if (e.touches.length !== 1) return;
       const t = e.touches[0];
-      startPoint.current = { x: t.clientX, y: t.clientY, square, piece };
-      if (longPressTimer.current !== null) window.clearTimeout(longPressTimer.current);
-      longPressTimer.current = window.setTimeout(() => {
-        const sp = startPoint.current;
-        if (!sp) return;
-        const boardEl = boardElRef.current;
-        const rect = boardEl?.getBoundingClientRect();
-        const size = boardEl ? boardEl.getBoundingClientRect().width / 8 : 40;
-        // Begin the drag: select the square (shows legal targets) and
-        // start tracking the finger with a ghost piece.
-        onPieceDragStart(sp.square, sp.piece);
-        // Store pointer in board-local coordinates so the ghost is positioned
-        // correctly regardless of board offset on the page.
-        touchDragRef.current = {
-          from: sp.square,
-          piece: sp.piece,
-          pointerX: rect ? sp.x - rect.left : sp.x,
-          pointerY: rect ? sp.y - rect.top : sp.y,
-          size,
-        };
-        setTouchDrag(touchDragRef.current);
-        longPressTimer.current = null;
-      }, TOUCH_LONG_PRESS_MS);
+      const boardEl = boardElRef.current;
+      const rect = boardEl?.getBoundingClientRect();
+      const size = boardEl ? boardEl.getBoundingClientRect().width / 8 : 40;
+      onPieceDragStart(square, piece);
+      touchDragRef.current = {
+        from: square,
+        piece,
+        pointerX: rect ? t.clientX - rect.left : t.clientX,
+        pointerY: rect ? t.clientY - rect.top : t.clientY,
+        size,
+      };
+      setTouchDrag(touchDragRef.current);
     },
     [onPieceDragStart],
   );
 
   const onPieceTouchMove = useCallback(
-    (_square: Square, e: React.TouchEvent) => {
-      // If user moves significantly before long-press fires, treat as a
-      // scroll gesture and cancel the pending drag.
-      const sp = startPoint.current;
-      if (!sp) return;
-      const t = e.touches[0];
-      const dx = t.clientX - sp.x;
-      const dy = t.clientY - sp.y;
-      if (Math.hypot(dx, dy) > TOUCH_SLOP_PX) {
-        clearLongPress();
-      }
-    },
-    [clearLongPress],
+    (_square: Square, _e: React.TouchEvent) => {},
+    [],
   );
 
-  const onPieceTouchEnd = useCallback(() => {
-    // If long-press never fired, fall through to the click handler by
-    // clearing the pending timer and letting the synthetic click fire.
-    clearLongPress();
-  }, [clearLongPress]);
+  const onPieceTouchEnd = useCallback(() => {}, []);
 
   // Suppress click after a touch drag completes so the square doesn't
   // immediately get re-selected by the synthetic click event.
@@ -394,7 +403,13 @@ export function Board(props: BoardProps) {
   }, [touchDrag]);
 
   return (
-    <div className="board-frame">
+    <div
+      className="board-frame"
+      onWheel={(e) => {
+        if (e.deltaY < 0) onNavigateBack?.();
+        else if (e.deltaY > 0) onNavigateForward?.();
+      }}
+    >
       <div className="coord-box">
         <div className="coord-corner coord-corner-tl" />
         <div className="coord-edge coord-top">
@@ -427,23 +442,15 @@ export function Board(props: BoardProps) {
               isCheck={kingInCheck === square}
               isPreMoveFrom={
                 preMoveHighlights?.some(
-                  (p) => (p.from === square || p.pending === true) && p.from === square,
+                  (p) => !p.pending && p.from === square,
                 ) ?? false
               }
               isPreMoveTo={
                 preMoveHighlights?.some(
-                  (p) => p.from !== p.to && p.to === square,
+                  (p) => !p.pending && p.from !== p.to && p.to === square,
                 ) ?? false
               }
-              moveLabel={
-                settings.moveNotationOnBoard
-                  ? lastMove?.from === square
-                    ? (lastMove.from as string)
-                    : lastMove?.to === square
-                      ? (lastMove.to as string)
-                      : undefined
-                  : undefined
-              }
+              rightClickColor={squareHighlights.get(square) ?? null}
               moveTag={moveTagsByTo?.get(square) ?? null}
               coordDisplay={settings.coordDisplay}
               onSquareClick={onSquareClick}
@@ -458,10 +465,6 @@ export function Board(props: BoardProps) {
             />
           ))}
           {animatingMove && <AnimatedPiece anim={animatingMove} onDone={onAnimationDone} />}
-          <SquareHighlights
-            highlights={squareHighlights}
-            orientation={orientation}
-          />
           <ArrowLayer
             arrows={arrows}
             orientation={orientation}
@@ -487,10 +490,9 @@ export function Board(props: BoardProps) {
               className="touch-ghost"
               aria-hidden="true"
               style={{
-                left: touchDrag.pointerX - touchDrag.size / 2,
-                top: touchDrag.pointerY - touchDrag.size / 2,
                 width: touchDrag.size,
                 height: touchDrag.size,
+                transform: `translate3d(${touchDrag.pointerX - touchDrag.size / 2}px, ${touchDrag.pointerY - touchDrag.size / 2}px, 0)`,
               }}
             >
               <img
@@ -601,72 +603,7 @@ function AnimatedPiece({ anim, onDone }: AnimatedPieceProps) {
   );
 }
 
-interface SquareHighlightsProps {
-  highlights: Map<Square, ArrowColor>;
-  orientation: 'w' | 'b';
-}
-
-/** Renders single-square color highlights (e.g. right-click on a square
- *  without dragging). Each highlight fills the entire square (the cell
- *  bbox) with the chosen arrow color, at low opacity, so the cell
- *  itself is visibly tinted. */
-function SquareHighlights({ highlights, orientation }: SquareHighlightsProps) {
-  const [size, setSize] = useState(0);
-  const [board, setBoard] = useState<HTMLElement | null>(null);
-
-  useEffect(() => {
-    const el = document.querySelector('.board') as HTMLElement | null;
-    if (!el) return;
-    setBoard(el);
-    const update = () => setSize(el.getBoundingClientRect().width);
-    update();
-    const ro = new ResizeObserver(update);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  if (!board || size === 0 || highlights.size === 0) return null;
-  const cell = size / 8;
-  const out: ReactElement[] = [];
-  highlights.forEach((color, square) => {
-    const f = square.charCodeAt(0) - 97;
-    const r = parseInt(square[1], 10) - 1;
-    const fVis = orientation === 'w' ? f : 7 - f;
-    const rVis = orientation === 'w' ? 7 - r : r;
-    const x = fVis * cell;
-    const y = rVis * cell;
-    const rgb = ARROW_COLORS[color];
-    out.push(
-      <rect
-        key={`hl-${square}`}
-        x={x}
-        y={y}
-        width={cell}
-        height={cell}
-        fill={`rgba(${rgb}, 0.55)`}
-        stroke={`rgba(${rgb}, 1)`}
-        strokeWidth={cell * 0.04}
-        pointerEvents="none"
-      />,
-    );
-  });
-  return (
-    <svg
-      style={{
-        position: 'absolute',
-        left: 0,
-        top: 0,
-        width: '100%',
-        height: '100%',
-        pointerEvents: 'none',
-        zIndex: 3,
-        overflow: 'visible',
-      }}
-    >
-      {out}
-    </svg>
-  );
-}
+export const Board = memo(Board_);
 
 /** Renders the pre-move indicators. The from/to squares already
  *  get their colored cell highlights from BoardSquare's

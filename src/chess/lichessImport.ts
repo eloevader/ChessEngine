@@ -37,12 +37,14 @@ export interface LichessGameSummary {
 export async function fetchLichessGames(
   username: string,
   max: number = 20,
+  perf?: string,
 ): Promise<LichessGameSummary[]> {
   const cleanUser = username.trim();
   if (!cleanUser) return [];
-  const url = `https://lichess.org/api/games/user/${encodeURIComponent(
+  let url = `https://lichess.org/api/games/user/${encodeURIComponent(
     cleanUser,
   )}?max=${max}&pgn=true&clocks=false&evals=false&opening=true`;
+  if (perf) url += `&perfType=${encodeURIComponent(perf)}`;
   // No special Accept header — Lichess's default response is
   // `application/x-chess-pgn` (plain text PGN), which avoids the
   // CORS preflight that `application/x-ndjson` would trigger.
@@ -87,6 +89,36 @@ export async function fetchLichessGames(
     }
   }
   return out;
+}
+
+/** Fetch a single game by its Lichess game ID (the hash in the URL).
+ *  Returns a parsed game or throws. */
+export async function fetchLichessGameById(
+  gameId: string,
+): Promise<LichessGameSummary> {
+  const url = `https://lichess.org/game/export/${encodeURIComponent(gameId)}?pgn=true&clocks=false&evals=false&opening=true`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    if (res.status === 404) throw new Error('Game not found.');
+    throw new Error(`Lichess API returned ${res.status}.`);
+  }
+  const text = await res.text();
+  const parsed = parsePgn(text);
+  const id = parsed.headers.Site?.match(/lichess\.org\/(\w+)/)?.[1] ?? gameId;
+  return {
+    id,
+    pgn: text,
+    white: parsed.headers.White ?? '?',
+    black: parsed.headers.Black ?? '?',
+    whiteRating: parsed.headers.WhiteElo ?? '',
+    blackRating: parsed.headers.BlackElo ?? '',
+    result: parsed.headers.Result ?? '*',
+    date: parsed.headers.Date ?? '',
+    speed: parsed.headers.Event?.replace(/^rated\s+/i, '') ?? '',
+    rated: /^rated/i.test(parsed.headers.Event ?? ''),
+    opening: parsed.headers.Opening ?? '',
+    url: `https://lichess.org/${id}`,
+  };
 }
 
 /** Parse a PGN string and return the headers + a list of SAN moves

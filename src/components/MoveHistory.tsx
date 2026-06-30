@@ -1,6 +1,8 @@
+import { memo } from 'react';
 import type { LegalMove } from '../chess/GameState';
 import type { ClassifiedPly, MoveTag } from '../chess/classifier';
 import { TagIcon } from '../chess/moveIcons';
+import type { EngineLine } from '../engine/useEngine';
 
 interface MoveHistoryProps {
   history: string[];
@@ -10,37 +12,64 @@ interface MoveHistoryProps {
   /** Per-ply classification (optional). When present, each move
    *  gets a colored tag dot. */
   classifications?: ClassifiedPly[];
-  /** Bulk-eval progress: { done, total }. When present and
-   *  done < total, a loading indicator is shown. */
-  bulkProgress?: { done: number; total: number } | null;
-  /** Per-ply remaining-time snapshots. Index = ply (0 = starting
-   *  position, 1 = after move 1, etc.). A value of 0 means "no
-   *  clock was running when this move was played" and the time
-   *  column is hidden for that ply. */
-  moveTimes?: number[];
+  /** Which category tags to show in the move list. Tags not in this
+   *  list are hidden (but the move text is still shown). Default all. */
+  enabledCategories?: MoveTag[];
+  /** Per-ply engine lines (variations). */
+  linesByPly?: Map<number, EngineLine[]>;
+  /** Open a variation in the main line. */
+  onOpenVariation?: (ply: number, variation: string[]) => void;
+  /** Per-ply eval (used in analysis mode where full classifications
+   *  aren't available). Falls back when classifications don't have an
+   *  entry for a ply. */
+  perPlyEvals?: Map<number, { cp: number | null; mate: number | null }>;
+  /** Current position eval shown as a big number at the top of the list. */
+  currentEval?: { cp: number | null; mate: number | null } | null;
+  /** Engine depth / status to show next to the big eval. */
+  engineStatus?: { depth: number; thinking: boolean };
 }
 
 const TAG_LABEL: Record<MoveTag, string> = {
   book: 'Book',
   brilliant: 'Brilliant',
   great: 'Great',
+  excellent: 'Excellent',
   best: 'Best',
   good: 'Good',
-  neutral: 'Neutral',
   inaccuracy: 'Inaccuracy',
+  miss: 'Miss',
   mistake: 'Mistake',
   blunder: 'Blunder',
-  '?': 'Analyzing…',
+  '?': 'Analyzing\u2026',
 };
 
-export function MoveHistory({
+function formatEval(cp: number | null, mate: number | null): string {
+  if (mate !== null && Number.isFinite(mate)) {
+    if (mate === 0) return 'Equal';
+    return mate > 0 ? `M${mate}` : `-M${Math.abs(mate)}`;
+  }
+  if (cp === null || !Number.isFinite(cp)) return '';
+  if (cp >= 400)  return 'White winning';
+  if (cp >= 150)  return 'White better';
+  if (cp >= 50)   return 'White slightly better';
+  if (cp > -50)   return 'Equal';
+  if (cp <= -400) return 'Black winning';
+  if (cp <= -150) return 'Black better';
+  return 'Black slightly better';
+}
+
+const MoveHistory_ = ({
   history,
   currentPly,
   onJumpTo,
   classifications,
-  bulkProgress,
-  moveTimes,
-}: MoveHistoryProps) {
+  enabledCategories,
+  linesByPly,
+  onOpenVariation,
+  perPlyEvals,
+  currentEval,
+  engineStatus,
+}: MoveHistoryProps) => {
   const rows: { num: number; white?: string; black?: string; whiteIndex: number; blackIndex: number }[] =
     [];
   for (let i = 0; i < history.length; i += 2) {
@@ -58,79 +87,104 @@ export function MoveHistory({
     const c = classifications[ply - 1];
     if (!c) return null;
     if (c.classification.tag === '?') return null;
+    if (enabledCategories && !enabledCategories.includes(c.classification.tag)) return null;
     return c.classification.tag;
+  };
+
+  const evalFor = (ply: number): { cp: number | null; mate: number | null } => {
+    if (classifications) {
+      const c = classifications[ply - 1];
+      if (c && c.eval) return { cp: c.eval.cpAfter, mate: c.eval.mateAfter };
+    }
+    if (perPlyEvals) {
+      const e = perPlyEvals.get(ply);
+      if (e) return { cp: e.cp, mate: e.mate };
+    }
+    return { cp: null, mate: null };
+  };
+
+  const variationFor = (ply: number): string[] | null => {
+    if (!linesByPly || !onOpenVariation) return null;
+    const lines = linesByPly.get(ply);
+    if (!lines || lines.length === 0) return null;
+    const main = lines.find((l) => l.multipv === 1) ?? lines[0];
+    if (!main || main.pv.length === 0) return null;
+    const firstMove = main.pv[0];
+    if (firstMove === history[ply]) return null;
+    return main.pv;
   };
 
   return (
     <div className="move-history">
-      <div className="move-history-header">
-        <h3>Moves</h3>
-        {bulkProgress && bulkProgress.done < bulkProgress.total && (
-          <span className="bulk-progress" title="Calculating move evaluations">
-            <span className="bulk-spinner" />
-            <span className="bulk-text">
-              {bulkProgress.done} / {bulkProgress.total}
-            </span>
-          </span>
-        )}
-      </div>
+      {currentEval && (
+        <div className={`move-list-eval-header ${currentEval.cp !== null && currentEval.cp > 0 ? 'eval-positive' : currentEval.cp !== null && currentEval.cp < 0 ? 'eval-negative' : ''}`}>
+          <span className="move-list-eval-value">{formatEval(currentEval.cp, currentEval.mate)}</span>
+          {engineStatus && engineStatus.thinking && (
+            <span className="move-list-eval-depth">d{engineStatus.depth}…</span>
+          )}
+          {engineStatus && !engineStatus.thinking && engineStatus.depth > 0 && (
+            <span className="move-list-eval-depth">d{engineStatus.depth}</span>
+          )}
+        </div>
+      )}
       <div className="move-list">
         {rows.length === 0 && <div className="empty">No moves yet</div>}
         {rows.map((r) => {
           const wTag = tagFor(r.whiteIndex + 1);
           const bTag = tagFor(r.blackIndex + 1);
-  // Format a clock time in seconds as "M:SS".
-  const fmtTime = (sec: number) => {
-    if (sec <= 0) return '';
-    const m = Math.floor(sec / 60);
-    const s = Math.floor(sec % 60);
-    return `${m}:${s.toString().padStart(2, '0')}`;
-  };
-  const showTimeCol =
-    !!moveTimes && moveTimes.some((t) => t > 0);
+          const wVariation = variationFor(r.whiteIndex + 1);
+          const bVariation = variationFor(r.blackIndex + 1);
 
-  return (
+          return (
             <div key={r.num} className="move-row">
               <span className="move-num">{r.num}.</span>
-            <button
-              className={`move-cell ${currentPly === r.whiteIndex + 1 ? 'active' : ''} ${currentPly > r.whiteIndex + 1 ? 'past' : ''}`}
-              onClick={() => onJumpTo(r.whiteIndex + 1)}
-              title={
-                wTag
-                  ? `${r.white} — ${TAG_LABEL[wTag]}`
-                  : r.white
-              }
-            >
-              <span className="move-text">{r.white ?? ''}</span>
-              {wTag && (
-                <span className={`move-icon icon-${wTag}`}>
-                  <TagIcon tag={wTag} size={18} />
-                </span>
-              )}
-            </button>
-            {showTimeCol && (
-              <span className="move-time">
-                {moveTimes && fmtTime(moveTimes[r.whiteIndex + 1] ?? 0)}
+              <button
+                className={`move-cell ${currentPly === r.whiteIndex + 1 ? 'active' : ''} ${currentPly > r.whiteIndex + 1 ? 'past' : ''}`}
+                onClick={() => onJumpTo(r.whiteIndex + 1)}
+                title={wTag ? `${r.white} — ${TAG_LABEL[wTag]}` : r.white}
+              >
+                <span className="move-text">{r.white ?? ''}</span>
+              </button>
+              <span className="move-icon-slot">
+                {wTag && (
+                  <span className={`move-icon icon-${wTag}`} title={TAG_LABEL[wTag]}>
+                    <TagIcon tag={wTag} size={16} />
+                  </span>
+                )}
               </span>
-            )}
-            <button
-              className={`move-cell ${currentPly === r.blackIndex + 1 ? 'active' : ''} ${currentPly > r.blackIndex + 1 ? 'past' : ''}`}
-              disabled={!r.black}
-              onClick={() => r.black !== undefined && onJumpTo(r.blackIndex + 1)}
-              title={bTag ? `${r.black} — ${TAG_LABEL[bTag]}` : r.black}
-            >
-              <span className="move-text">{r.black ?? ''}</span>
-              {bTag && (
-                <span className={`move-icon icon-${bTag}`}>
-                  <TagIcon tag={bTag} size={18} />
-                </span>
+              {wVariation && (
+                <button
+                  className="move-variation"
+                  onClick={(e) => { e.stopPropagation(); onOpenVariation?.(r.whiteIndex + 1, wVariation); }}
+                  title="View variation"
+                >
+                  &#9656;
+                </button>
               )}
-            </button>
-            {showTimeCol && r.black && (
-              <span className="move-time">
-                {moveTimes && fmtTime(moveTimes[r.blackIndex + 1] ?? 0)}
+              <button
+                className={`move-cell ${currentPly === r.blackIndex + 1 ? 'active' : ''} ${currentPly > r.blackIndex + 1 ? 'past' : ''}`}
+                disabled={!r.black}
+                onClick={() => r.black !== undefined && onJumpTo(r.blackIndex + 1)}
+                title={bTag ? `${r.black} — ${TAG_LABEL[bTag]}` : r.black}
+              >
+                <span className="move-text">{r.black ?? ''}</span>
+              </button>
+              <span className="move-icon-slot">
+                {bTag && (
+                  <span className={`move-icon icon-${bTag}`} title={TAG_LABEL[bTag]}>
+                    <TagIcon tag={bTag} size={16} />
+                  </span>
+                )}
               </span>
-            )}
+              {bVariation && (
+                <button
+                  className="move-variation"
+                  onClick={(e) => { e.stopPropagation(); onOpenVariation?.(r.blackIndex + 1, bVariation); }}
+                  title="View variation"
+                >
+                  &#9656;
+                </button>
+              )}
             </div>
           );
         })}
@@ -139,3 +193,4 @@ export function MoveHistory({
   );
 }
 
+export const MoveHistory = memo(MoveHistory_);

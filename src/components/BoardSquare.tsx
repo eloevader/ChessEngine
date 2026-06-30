@@ -1,10 +1,12 @@
-import type { MouseEvent as ReactMouseEvent } from 'react';
+import { useRef } from 'react';
+import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
 import type { Piece, Square } from '../chess/types';
 import { isLightSquare, fileOf, rankOf } from '../chess/board';
 import { pieceImageUrl } from '../chess/pieces';
 import { useSettings, type CoordDisplay } from '../settings/SettingsStore';
 import { TagIcon } from '../chess/moveIcons';
 import type { MoveTag } from '../chess/classifier';
+import type { ArrowColor } from '../chess/threats';
 
 interface SquareProps {
   square: Square;
@@ -17,12 +19,15 @@ interface SquareProps {
   isCheck: boolean;
   isPreMoveFrom?: boolean;
   isPreMoveTo?: boolean;
-  /** Optional small label drawn over the piece (e.g. the source or
-   *  destination square of the last move). */
-  moveLabel?: string;
+  /** Right-click color tint for this square (e.g. "green", "red").  When
+   *  set, a translucent overlay of that color is painted on the square's
+   *  background — exactly the same way `last-move` and `pre-move` are
+   *  drawn.  This avoids the SVG-overlay path which had coordinate/scale
+   *  issues.  The color comes from the user's chosen arrow color. */
+  rightClickColor?: ArrowColor | null;
   /** Optional annotation tag for the move that just landed on this
-   *  square (e.g. "brilliant", "great", "blunder"). Rendered as
-   *  a chess.com-style icon in the top-right of the square. */
+   *  square (e.g. "brilliant", "great", "blunder"). Rendered as a
+   *  chess.com-style icon in the top-right of the square. */
   moveTag?: { tag: MoveTag; label: string } | null;
   coordDisplay: CoordDisplay;
   onSquareClick: (square: Square) => void;
@@ -92,7 +97,7 @@ export function BoardSquare(props: SquareProps) {
     isCheck,
     isPreMoveFrom,
     isPreMoveTo,
-    moveLabel,
+    rightClickColor,
     moveTag,
     coordDisplay,
     onSquareClick,
@@ -112,6 +117,22 @@ export function BoardSquare(props: SquareProps) {
   if (settings.highlightCheck && isCheck && piece && piece.type === 'k') classes.push('in-check');
   if (isPreMoveFrom) classes.push('pre-move-from');
   if (isPreMoveTo) classes.push('pre-move-to');
+  // Right-click cell tint.  The class is just a marker; the actual
+  // translucent color is set via a CSS custom property so the same
+  // pattern (light / dark-friendly alpha) is shared with the
+  // last-move / pre-move tints.
+  if (rightClickColor) {
+    classes.push('right-click-color');
+  }
+  const style: CSSProperties | undefined = rightClickColor
+    ? ({ ['--rclick-color' as string]: `var(--cc-rclick-${rightClickColor})` } as CSSProperties)
+    : undefined;
+
+  // A right-click on this square sets this flag, and the subsequent
+  // `click` event checks + resets it. Without this, the browser's
+  // `click` fires after the right-click's `mouseup` and reaches
+  // `handleSquareClick`, which clears the just-set highlight.
+  const rightClickedRef = useRef(false);
 
   const pieceClasses: string[] = ['piece', `piece-${piece?.color ?? 'w'}`];
   if (isSelected) pieceClasses.push('selected');
@@ -123,10 +144,23 @@ export function BoardSquare(props: SquareProps) {
   return (
     <div
       className={classes.join(' ')}
+      style={style}
       data-square={square}
-      onClick={() => onSquareClick(square)}
+      onClick={() => {
+        // Suppress the synthetic click that the browser fires after a
+        // right-click.  `e.preventDefault()` on mousedown doesn't
+        // suppress the click event in most browsers, so without this
+        // guard the click would reach `handleSquareClick` and clear
+        // the just-set right-click highlight (or any existing arrows).
+        if (rightClickedRef.current) {
+          rightClickedRef.current = false;
+          return;
+        }
+        onSquareClick(square);
+      }}
       onMouseDown={(e) => {
         if (e.button === 2) {
+          rightClickedRef.current = true;
           onSquareRightDown(square, e);
         }
       }}
@@ -151,14 +185,9 @@ export function BoardSquare(props: SquareProps) {
           {inCell.br}
         </span>
       )}
-      {moveLabel && (
-        <span className={`move-on-board ${isLight ? 'on-light' : 'on-dark'}`}>
-          {moveLabel}
-        </span>
-      )}
       {moveTag && (
         <span
-          className={`move-annotation ${isLight ? 'on-light' : 'on-dark'}`}
+          className={`move-annotation icon-${moveTag.tag} ${isLight ? 'on-light' : 'on-dark'}`}
           title={moveTag.label}
         >
           <TagIcon tag={moveTag.tag} size={26} />

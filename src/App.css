@@ -56,6 +56,18 @@
   --cc-loss-bg:           #ca3430;
   --cc-brilliant-bg:      #1baca6;
 
+  /* Right-click cell tints (chess.com-style arrow colors at ~45%
+     alpha so the square still reads through them).  BoardSquare
+     writes `--rclick-color: var(--cc-rclick-<name>)` via inline
+     style and the .right-click-color class below applies it. */
+  --cc-rclick-green:      rgba(157, 196, 85,  0.45);
+  --cc-rclick-red:        rgba(222,  80, 80,  0.45);
+  --cc-rclick-yellow:     rgba(234, 204, 65,  0.45);
+  --cc-rclick-blue:       rgba( 85, 152, 222, 0.45);
+  --cc-rclick-purple:     rgba(168,  85, 222, 0.45);
+  --cc-rclick-white:      rgba(255, 255, 255, 0.45);
+  --cc-rclick-black:      rgba( 40,  40, 40,  0.55);
+
   /* Board chrome */
   --cc-board-bg:          #1a1a1a;
   --cc-board-border:      #3a3633;
@@ -108,7 +120,8 @@ body {
 
 /* Fullscreen board: hide the sidebar, board fills the viewport.
    The topbar stays so the user can exit. */
-.app.board-fullscreen .cc-sidebar { display: none; }
+.app.board-fullscreen .cc-sidebar,
+.app.board-fullscreen .menu-drawer { display: none; }
 .app.board-fullscreen .cc-board-area { grid-template-columns: 1fr; }
 .app.board-fullscreen .cc-board-column { padding: 4px; gap: 2px; }
 .app.board-fullscreen .cc-player-strip { min-height: 32px; }
@@ -148,6 +161,9 @@ body {
   align-items: center;
   line-height: 1.15;
   min-width: 0;
+  width: 100%;
+  max-width: min(100%, calc(100dvh - 56px - 160px));
+  padding: 2px 0;
 }
 .cc-game-players {
   color: var(--cc-text);
@@ -218,12 +234,9 @@ body {
   min-height: 0;
   display: grid;
   grid-template-columns: 1fr 340px;
-  gap: 0;
+  grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
-}
-@media (max-width: 960px) {
-  .cc-board-area { grid-template-columns: 1fr; }
-  .cc-sidebar { max-height: 40vh; }
+  position: relative;
 }
 
 /* ============================================================
@@ -302,6 +315,8 @@ body {
   min-height: 0;
   flex-shrink: 1;
   /* 56px = topbar, 140px = player strips + padding + status */
+  flex-direction: column;
+  gap: 4px;
 }
 .cc-board-wrap {
   display: flex;
@@ -316,9 +331,29 @@ body {
   display: flex;
   align-items: stretch;
   justify-content: center;
+  flex-shrink: 0;
+}
+/* Position modifiers on the wrap. Default (left/right) is a slim
+   vertical bar next to the board. Top/bottom need a full-width
+   horizontal bar instead. */
+.cc-eval-bar-wrap.cc-eval-pos-left,
+.cc-eval-bar-wrap.cc-eval-pos-right {
+  flex-direction: column;
+  width: 28px;
   min-width: 20px;
   max-width: 28px;
-  flex-shrink: 0;
+}
+.cc-eval-bar-wrap.cc-eval-pos-top,
+.cc-eval-bar-wrap.cc-eval-pos-bottom {
+  flex-direction: row;
+  width: 100%;
+  height: 28px;
+  min-height: 20px;
+  max-height: 28px;
+}
+.cc-board-wrap.cc-eval-pos-top,
+.cc-board-wrap.cc-eval-pos-bottom {
+  flex-direction: column;
 }
 
 /* Status pill: the "White to move" / "Checkmate" bar at the
@@ -405,137 +440,116 @@ body {
   transition: background 0.15s, border-color 0.15s;
 }
 .cc-landing-import:hover, .cc-landing-settings:hover { background: var(--cc-bg-elev-3); border-color: var(--cc-border-strong); }
+.cc-settings-icon { font-size: 18px; }
 
 /* ============================================================
-   Right sidebar (move list, analysis, move times)
+   Board overlay (progress / re-analyze)
+   ============================================================ */
+.cc-board-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.65);
+  z-index: 20;
+  border-radius: 4px;
+}
+.cc-board-overlay-box {
+  background: var(--cc-bg-elev-1);
+  border: 1px solid var(--cc-border);
+  border-radius: 14px;
+  padding: 32px 40px;
+  text-align: center;
+  min-width: 260px;
+  max-width: 90%;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.cc-board-overlay-box h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--cc-text-bright);
+}
+.cc-board-overlay-box p {
+  margin: 0;
+  font-size: 14px;
+  color: var(--cc-text-muted);
+}
+.cc-cancel-btn {
+  background: transparent;
+  color: var(--cc-text-muted);
+  border: 1px solid var(--cc-border);
+  border-radius: 8px;
+  padding: 8px 20px;
+  font-size: 14px;
+  cursor: pointer;
+  font-family: inherit;
+  margin-top: 4px;
+  transition: background var(--cc-transition), color var(--cc-transition);
+}
+.cc-cancel-btn:hover {
+  background: var(--cc-bg-elev-3);
+  color: var(--cc-text);
+}
+
+/* ============================================================
+   Review progress (within the board overlay)
+   ============================================================ */
+.review-progress {
+  background: var(--cc-bg-elev-1);
+  border: 1px solid var(--cc-border);
+  border-radius: 14px;
+  padding: 32px 40px;
+  text-align: center;
+  min-width: 300px;
+}
+.review-progress h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--cc-text-bright);
+}
+.review-progress p {
+  margin: 0 0 16px;
+  font-size: 14px;
+  color: var(--cc-text-muted);
+}
+.progress-bar-track {
+  height: 6px;
+  background: var(--cc-bg-elev-3);
+  border-radius: 3px;
+  overflow: hidden;
+  width: 100%;
+}
+.progress-bar-fill {
+  height: 100%;
+  background: var(--cc-accent);
+  border-radius: 3px;
+  transition: width 200ms linear;
+}
+
+/* ============================================================
+   Sidebar — flex column so sections stack properly
    ============================================================ */
 .cc-sidebar {
   display: flex;
   flex-direction: column;
-  background: var(--cc-bg-elev-1);
-  border-left: 1px solid var(--cc-border-subtle);
   min-height: 0;
   overflow: hidden;
+  border-left: 1px solid var(--cc-border-subtle);
 }
 
-.cc-sidebar-tabs {
+.cc-sidebar-empty {
+  flex: 1;
   display: flex;
-  background: var(--cc-bg-elev-2);
-  border-bottom: 1px solid var(--cc-border-subtle);
-  flex-shrink: 0;
-}
-.cc-tab {
-  flex: 1 1 0;
-  background: transparent;
-  border: 0;
-  color: var(--cc-text-muted);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  padding: 14px 12px;
-  cursor: pointer;
-  border-bottom: 2px solid transparent;
-  transition: color var(--cc-transition), border-color var(--cc-transition), background var(--cc-transition);
-  font-family: inherit;
-}
-.cc-tab:hover { color: var(--cc-text); background: rgba(255,255,255,.03); }
-.cc-tab.active {
-  color: var(--cc-text-bright);
-  border-bottom-color: var(--cc-accent);
-  background: var(--cc-bg-elev-1);
-}
-
-.cc-sidebar-section {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-/* Move list nav buttons (chess.com has these as small icons
-   above the move list). */
-.cc-moves-nav {
-  display: flex;
-  gap: 4px;
+  align-items: center;
   justify-content: center;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--cc-border-subtle);
 }
-.cc-nav-btn {
-  background: var(--cc-bg-elev-2);
-  border: 1px solid var(--cc-border-subtle);
-  color: var(--cc-text);
-  border-radius: 4px;
-  width: 32px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  font-size: 12px;
-  cursor: pointer;
-  transition: background var(--cc-transition), border-color var(--cc-transition);
-}
-.cc-nav-btn:hover:not(:disabled) { background: var(--cc-bg-elev-3); border-color: var(--cc-border-strong); }
-.cc-nav-btn:disabled { opacity: 0.35; cursor: not-allowed; }
-
-/* Analysis tab */
-.cc-analysis { padding: 16px; }
-.cc-engine-status {
-  color: var(--cc-text-dim);
-  font-size: 13px;
-  margin-bottom: 6px;
-}
-.cc-engine-error {
-  color: var(--cc-red, #c33);
-  font-size: 12px;
-  line-height: 1.5;
-  margin-bottom: 8px;
-  padding: 6px 8px;
-  background: rgba(204, 51, 51, 0.1);
-  border-radius: 4px;
-}
-.cc-engine-line { display: flex; flex-direction: column; gap: 4px; }
-.cc-engine-line-label {
-  color: var(--cc-text-muted);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-.cc-engine-line-pv {
-  color: var(--cc-text);
-  font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
-  font-size: 13px;
-  background: var(--cc-bg-elev-2);
-  border-radius: 4px;
-  padding: 8px 10px;
-  word-break: break-all;
-  border: 1px solid var(--cc-border-subtle);
-}
-
-/* Move times tab */
-.cc-time-list { display: flex; flex-direction: column; gap: 2px; }
-.cc-time-row {
-  display: flex;
-  justify-content: space-between;
-  padding: 6px 10px;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 13px;
-  color: var(--cc-text);
-}
-.cc-time-row:hover { background: var(--cc-bg-elev-2); }
-.cc-time-row.current {
-  background: var(--cc-accent-soft);
-  color: var(--cc-text-bright);
-  font-weight: 700;
-}
-.cc-time-ply { color: var(--cc-text-muted); font-weight: 600; min-width: 36px; }
-.cc-time-seps { color: var(--cc-text-muted); }
-.cc-time-secs { font-variant-numeric: tabular-nums; }
 .cc-empty {
   color: var(--cc-text-muted);
   font-size: 13px;
@@ -544,22 +558,127 @@ body {
 }
 
 /* ============================================================
-   Sidebar footer: arrows, game actions, status banners
+   Hamburger menu overlay (New Game + Settings only)
    ============================================================ */
-.cc-sidebar-footer {
-  border-top: 1px solid var(--cc-border-subtle);
-  padding: 12px;
+.menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 149;
+  background: rgba(0, 0, 0, 0.5);
+}
+.menu-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 340px;
+  max-width: 90vw;
+  z-index: 150;
+  background: var(--cc-bg-elev-1);
+  border-left: 1px solid var(--cc-border-subtle);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  background: var(--cc-bg-elev-2);
+  overflow: hidden;
+  transform: translateX(100%);
+  transition: transform 0.2s cubic-bezier(.4, 0, .2, 1);
+  box-shadow: -4px 0 24px rgba(0, 0, 0, 0.4);
+}
+.menu-drawer.open { transform: translateX(0); }
+.menu-drawer-inner {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+.cc-menu-version {
+  padding: 12px 20px;
+  font-size: 11px;
+  color: var(--cc-text-dim);
+  text-align: center;
+  border-top: 1px solid var(--cc-border-subtle);
   flex-shrink: 0;
 }
 
+/* ============================================================
+   Sidebar analysis section (always visible)
+   ============================================================ */
+.cc-sidebar-analysis {
+  padding: 10px 12px;
+  background: var(--cc-bg-elev-1);
+  border-bottom: 1px solid var(--cc-border-subtle);
+  flex-shrink: 0;
+}
+.cc-sidebar-analysis .cc-engine-status {
+  color: var(--cc-text-dim);
+  font-size: 12px;
+}
+.cc-sidebar-analysis .cc-engine-error {
+  color: var(--cc-red, #c33);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 6px 8px;
+  background: rgba(204, 51, 51, 0.1);
+  border-radius: 4px;
+  margin-top: 6px;
+}
+.cc-sidebar-analysis .cc-engine-line {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+.cc-sidebar-analysis .cc-engine-line-label {
+  color: var(--cc-text-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.cc-sidebar-analysis .cc-engine-line-pv {
+  color: var(--cc-text);
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  font-size: 12px;
+  background: var(--cc-bg-elev-2);
+  border-radius: 4px;
+  padding: 6px 8px;
+  word-break: break-all;
+  border: 1px solid var(--cc-border-subtle);
+}
+
+/* Engine best line inside the move list — same styles as sidebar version */
+.cc-move-list .cc-engine-line {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+.cc-move-list .cc-engine-line-label {
+  color: var(--cc-text-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.cc-move-list .cc-engine-line-pv {
+  color: var(--cc-text);
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  font-size: 12px;
+  background: var(--cc-bg-elev-2);
+  border-radius: 4px;
+  padding: 6px 8px;
+  word-break: break-all;
+  border: 1px solid var(--cc-border-subtle);
+}
+
+/* Arrow toolbar (above move list) */
 .cc-arrow-toolbar {
   display: flex;
   align-items: center;
   gap: 6px;
+  padding: 6px 12px;
+  background: var(--cc-bg-elev-2);
+  border-bottom: 1px solid var(--cc-border-subtle);
+  flex-shrink: 0;
   flex-wrap: wrap;
 }
 .cc-arrow-label {
@@ -598,6 +717,53 @@ body {
 }
 .cc-arrow-clear:hover:not(:disabled) { color: var(--cc-text); border-color: var(--cc-border-strong); }
 .cc-arrow-clear:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* Move list section — fills remaining space, scrollable */
+.cc-sidebar-section {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Move list nav buttons (chess.com has these as small icons
+   above the move list). */
+.cc-moves-nav {
+  display: flex;
+  gap: 4px;
+  justify-content: center;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--cc-border-subtle);
+}
+.cc-nav-btn {
+  background: var(--cc-bg-elev-2);
+  border: 1px solid var(--cc-border-subtle);
+  color: var(--cc-text);
+  border-radius: 4px;
+  width: 32px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background var(--cc-transition), border-color var(--cc-transition);
+}
+.cc-nav-btn:hover:not(:disabled) { background: var(--cc-bg-elev-3); border-color: var(--cc-border-strong); }
+.cc-nav-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+/* Sidebar footer: game actions, status banners */
+.cc-sidebar-footer {
+  border-top: 1px solid var(--cc-border-subtle);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--cc-bg-elev-2);
+  flex-shrink: 0;
+}
 
 .cc-game-actions { display: flex; gap: 8px; }
 .cc-action-btn,
@@ -644,19 +810,269 @@ body {
 }
 
 /* ============================================================
-   Responsive: stack the sidebar below the board
+   Mobile layout (max-width: 768px)
+   ------------------------------------------------------------
+   Two distinct modes:
+
+   1) PLAY mode (.app.game-active):
+      - Just the board, centered in the available space
+      - Nav icons (back, forward, flip, resign, draw) at the bottom
+      - All chrome (game title, player strips, status pill,
+        moves strip, sidebar, back-to-review banner) is hidden
+
+   2) ANALYSIS / REVIEW mode:
+      - Board sits at the top of the page (sticky, fixed size)
+      - Move section (sidebar with full move list + engine
+        analysis) fills the remaining space below and scrolls
+        internally
+      - The board does NOT scroll — it stays put at the top
+      - Board size is the same in both modes (see .cc-board-frame)
    ============================================================ */
-@media (max-width: 960px) {
-  .cc-board-area { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
-  .cc-sidebar { border-left: 0; border-top: 1px solid var(--cc-border-subtle); max-height: 45vh; }
-  .cc-board-column { padding: 8px; }
-}
-@media (max-width: 640px) {
-  .cc-topbar { grid-template-columns: 1fr 2fr 1fr; padding: 0 8px; }
+@media (max-width: 768px) {
+  /* === Top bar === */
+  .cc-topbar { grid-template-columns: auto 1fr auto; padding: 0 8px; }
   .cc-game-players { font-size: 12px; }
   .cc-game-opening { display: none; }
   .cc-topbar-btn { padding: 4px 8px; font-size: 12px; }
+
+  /* === Board sizing (consistent across play and analysis) === */
+  /* Square that fits the smaller of viewport width or viewport
+     height minus the top bar (56px) and bottom nav (~60px) +
+     some breathing room.  Overrides the desktop max-width /
+     max-height so the board has a stable, predictable size. */
+  .cc-board-frame {
+    width: min(calc(100vw - 16px), calc(100dvh - 180px));
+    max-width: min(calc(100vw - 16px), calc(100dvh - 180px));
+    max-height: min(calc(100vw - 16px), calc(100dvh - 180px));
+    aspect-ratio: 1;
+    padding: 6px;
+  }
+  .cc-board-wrap { width: 100%; height: 100%; aspect-ratio: 1; }
+  .board { width: 100%; height: 100%; }
+
+  /* === Mobile-only elements === */
+  /* Hide the horizontal moves strip — the sidebar (move section)
+     is the canonical way to browse moves on mobile. */
+  .cc-mobile-moves-strip { display: none !important; }
+  /* Bottom-of-page nav row during play / after game-over. */
+  .cc-mobile-game-nav,
+  .cc-mobile-game-over-footer {
+    display: flex;
+    gap: 8px;
+    padding: 8px 10px;
+    background: var(--cc-bg-elev-1);
+    border-top: 1px solid var(--cc-border-subtle);
+  }
+
+  /* === Board area: flex column layout === */
+  /* On mobile we use a flex column instead of the desktop grid
+     so the board area, move section, and bottom nav stack
+     naturally and the move section can grow to fill whatever
+     space is left over. */
+  .cc-board-area {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    min-height: 0;
+  }
+
+  /* === PLAY MODE: board centered, just board + nav === */
+  /* The board column takes all the available space and centers
+     the board within it.  The nav row sits at the very bottom
+     of the area, so the board is truly centered relative to
+     the area above the nav (not the entire area). */
+  .app.game-active .cc-board-area {
+    align-items: center;
+  }
+  .app.game-active .cc-board-column {
+    position: static;
+    flex: 1 1 auto;
+    padding: 8px;
+    width: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+  /* Strip every piece of chrome we don't want during play. */
+  .app.game-active .cc-game-title,
+  .app.game-active .cc-player-strip,
+  .app.game-active .cc-status-pill,
+  .app.game-active .cc-sidebar,
+  .app.game-active .cc-back-to-review-banner {
+    display: none !important;
+  }
+  .app.game-active .cc-mobile-game-nav {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
+  /* === ANALYSIS / REVIEW MODE: board at top, move section below === */
+  .app:not(.game-active) .cc-board-column {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    flex: 0 0 auto;
+    padding: 4px 4px 0 4px;
+    background: var(--cc-bg-page);
+    width: 100%;
+  }
+  .app:not(.game-active) .cc-mobile-game-over-footer {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
+  /* === Sidebar (move section) === */
+  /* Hidden on mobile by default.  In analysis/review the app
+     adds the .cc-show class to make it appear. */
+  .cc-sidebar { display: none; }
+  .cc-sidebar.cc-show {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    border-left: none;
+    border-top: 1px solid var(--cc-border-subtle);
+  }
+
+  /* === Hide desktop-only elements on mobile === */
+  /* Desktop footer (resign / draw / game-review buttons) is
+     redundant on mobile — the bottom nav row has the same
+     affordances. */
+  .cc-sidebar-footer { display: none; }
+  /* The Lichess-style big-eval header at the top of the move
+     list is noise on a narrow screen. */
+  .move-list-eval-header { display: none; }
+  /* Compact the board overlay so it doesn't blow up the page. */
+  .cc-board-overlay { background: rgba(0, 0, 0, 0.7); }
 }
+
+/* ============================================================
+   Mobile-only UI primitives
+   ------------------------------------------------------------
+   These styles apply on top of the @media (max-width: 768px)
+   block above.  Most of them are display:none on desktop and
+   toggled to display:flex inside the mobile media query.
+   ============================================================ */
+
+/* Top moves strip — mobile-only element, hidden on desktop */
+.cc-mobile-moves-strip {
+  display: none;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  padding: 6px 8px;
+  background: var(--cc-bg-elev-1);
+  border-bottom: 1px solid var(--cc-border-subtle);
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.cc-mobile-moves-strip::-webkit-scrollbar { display: none; }
+.cc-mobile-move-pair {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 10px;
+}
+.cc-mobile-move-num {
+  color: var(--cc-text-muted);
+  margin-right: 3px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.cc-mobile-move {
+  display: inline-block;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: none;
+  border: 0;
+  color: var(--cc-text);
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+  line-height: 1.2;
+}
+.cc-mobile-move.active {
+  background: var(--cc-accent);
+  color: #fff;
+}
+
+/* Bottom game nav — mobile-only, shown during a live game */
+.cc-mobile-game-nav,
+.cc-mobile-game-over-footer {
+  display: none;
+}
+.cc-mobile-nav-btn,
+.cc-mobile-gameover-btn {
+  flex: 1;
+  min-width: 56px;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--cc-bg-elev-2);
+  border: 1px solid var(--cc-border);
+  color: var(--cc-text);
+  font-size: 14px;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: center;
+}
+.cc-mobile-nav-btn:disabled,
+.cc-mobile-gameover-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.cc-mobile-nav-btn:active,
+.cc-mobile-gameover-btn:active {
+  background: var(--cc-bg-elev-3);
+}
+.cc-mobile-gameover-btn.primary {
+  background: var(--cc-accent);
+  color: #fff;
+  border-color: var(--cc-accent);
+}
+.cc-mobile-gameover-btn.primary:active {
+  background: var(--cc-accent-hover);
+}
+
+/* "Back to Review" banner — shown when the user deviates from the
+   game during review.  The board stays interactive (analysis mode)
+   but a clickable banner at the top lets them jump back to the
+   exact ply they were on when they deviated. */
+.cc-back-to-review-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  background: var(--cc-bg-elev-2);
+  border-bottom: 1px solid var(--cc-border-subtle);
+  font-size: 13px;
+}
+.cc-back-to-review-label {
+  flex: 1;
+  color: var(--cc-text);
+}
+.cc-back-to-review-btn {
+  flex-shrink: 0;
+  padding: 6px 12px;
+  border-radius: 6px;
+  background: var(--cc-accent);
+  color: #fff;
+  border: 1px solid var(--cc-accent);
+  font-size: 13px;
+  font-family: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cc-back-to-review-btn:hover { background: var(--cc-accent-hover); }
+.cc-back-to-review-btn:active { background: var(--cc-accent-hover); }
+
+/* The mobile media query above is the single source of truth for
+   the phone layout (play mode + analysis/review mode).  The
+   second @media block that used to live here was consolidated
+   into the one above to keep the rules in one place. */
 
 /* ============================================================
    Board component (Board.tsx)
@@ -726,6 +1142,7 @@ body {
   max-height: 100%;
   min-width: 0;
   min-height: 0;
+  touch-action: none;
   /* Scale down if height is the constraint: the aspect-ratio grid
      will shrink the width to match available height. */
 }
@@ -741,6 +1158,7 @@ body {
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
+  z-index: 2;
 }
 .square.light { background-color: var(--light-sq); }
 .square.dark  { background-color: var(--dark-sq); }
@@ -755,8 +1173,14 @@ body {
 .square.in-check {
   background: var(--check-sq);
 }
-.square.pre-move-from { background: rgba(0, 0, 0, .16); }
-.square.pre-move-to   { background: rgba(0, 0, 0, .16); }
+.square.pre-move-from { background: var(--pre-move-sq, rgba(0,0,0,.16)); }
+.square.pre-move-to   { background: var(--pre-move-sq, rgba(0,0,0,.16)); }
+
+/* Right-click cell tint.  The actual color is set per-square via
+   the `--rclick-color` custom property that BoardSquare writes
+   inline (e.g. `var(--cc-rclick-green)`).  Defaults to a neutral
+   greenish tint if the variable is missing for any reason. */
+.square.right-click-color { background: var(--rclick-color, rgba(157, 196, 85, 0.45)) !important; }
 
 .piece {
   width: 88%;
@@ -812,6 +1236,9 @@ body {
   width: 30px;
   height: 30px;
 }
+/* Miss annotation on the board (uses the inline-SVG fallback since
+   there's no miss.png — color is set via currentColor on the SVG). */
+.move-annotation.icon-miss svg { color: var(--cc-miss, #5a9fd4); }
 
 /* Legal-move hints */
 .legal-hint { position: absolute; z-index: 3; pointer-events: none; }
@@ -835,6 +1262,7 @@ body {
   pointer-events: none;
   z-index: 9999;
   opacity: 0.85;
+  will-change: transform;
 }
 .touch-ghost img { width: 100%; height: 100%; object-fit: contain; }
 
@@ -917,30 +1345,75 @@ body {
   height: 100%;
   min-width: 20px;
 }
+.eval-bar-horizontal {
+  flex-direction: row;
+  width: 100%;
+  height: 100%;
+  min-height: 20px;
+}
+.eval-bar-white-h {
+  height: 100%;
+  background: #ddd;
+  transition: width 350ms cubic-bezier(.25, .1, .25, 1);
+}
+.eval-bar-black-h {
+  height: 100%;
+  background: #111;
+  position: relative;
+  transition: width 350ms cubic-bezier(.25, .1, .25, 1);
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding-left: 4px;
+}
 .eval-bar-black {
   width: 100%;
   background: #111;
   position: relative;
-  transition: height var(--cc-transition);
+  transition: height 350ms cubic-bezier(.25, .1, .25, 1);
 }
 .eval-bar-white {
   width: 100%;
   background: #ddd;
-  transition: height var(--cc-transition);
+  transition: height 350ms cubic-bezier(.25, .1, .25, 1);
 }
 .eval-label {
-  font-size: 11px;
+  font-size: 9px;
   font-weight: 700;
-  color: var(--cc-text);
   line-height: 1;
   pointer-events: none;
   white-space: nowrap;
+  font-family: 'Inter', 'Roboto', 'Helvetica Neue', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-style: italic;
+  color: #fff;
+  mix-blend-mode: difference;
 }
-.eval-label-bottom {
+/* Centered label: white text with mix-blend-mode: difference inverts to
+   black on the white section and stays white on the black section.
+   The text is always at the geometric center of the bar. */
+.eval-label-centered {
   position: absolute;
-  bottom: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2;
+  pointer-events: none;
+}
+.eval-bar-vertical .eval-label-centered {
+  left: 0;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}
+.eval-bar-horizontal .eval-label-centered {
+  top: 0;
+  bottom: 0;
   left: 50%;
   transform: translateX(-50%);
+  white-space: nowrap;
 }
 .eval-bar-loading .eval-bar-black,
 .eval-bar-loading .eval-bar-white {
@@ -1032,10 +1505,15 @@ body {
   padding: 24px 0;
 }
 .move-row {
-  display: flex;
+  display: grid;
+  /* Number | White move | White annotation | Black move | Black annotation.
+     The annotation column is its own slot so the cell and the icon
+     line up vertically across rows — this fixes the "clumpsy" layout
+     where annotations were floating inside the move cell. */
+  grid-template-columns: auto auto auto auto auto;
   align-items: stretch;
   border-radius: 4px;
-  gap: 2px;
+  gap: 4px;
   padding: 1px 0;
 }
 .move-row:hover { background: var(--cc-bg-elev-2); }
@@ -1051,7 +1529,7 @@ body {
   flex-shrink: 0;
 }
 .move-cell {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   background: transparent;
   border: 1px solid transparent;
   color: var(--cc-text);
@@ -1066,7 +1544,8 @@ body {
   gap: 4px;
   transition: background var(--cc-transition);
   font-family: inherit;
-  min-width: 0;
+  min-width: 60px;
+  max-width: 80px;
 }
 .move-cell:hover { background: var(--cc-bg-elev-3); }
 .move-cell.active {
@@ -1089,17 +1568,30 @@ body {
   display: flex;
   align-items: center;
 }
+/* Fixed-width slot for the annotation icon so the column lines up
+   vertically across rows.  Without this, rows without an icon
+   collapse the column and the next row's icon shifts left. */
+.move-icon-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  min-height: 22px;
+}
 /* Classification tag icons – chess.com uses colored circles. We use
    the TagIcon component which renders an SVG; we just ensure the
-   inline SVG inherits the classification color. */
-.move-cell .icon-book      svg { color: var(--cc-book); }
-.move-cell .icon-brilliant svg { color: var(--cc-brilliant); }
-.move-cell .icon-great     svg { color: var(--cc-great-find); }
-.move-cell .icon-best      svg { color: var(--cc-best); }
-.move-cell .icon-good      svg { color: var(--cc-good); }
-.move-cell .icon-inaccuracy svg { color: var(--cc-inaccuracy); }
-.move-cell .icon-mistake   svg { color: var(--cc-mistake); }
-.move-cell .icon-blunder   svg { color: var(--cc-blunder); }
+   inline SVG inherits the classification color.  Note: the icon is
+   no longer inside `.move-cell` (it's in its own column now) so
+   the selector targets `.move-row .icon-*` instead. */
+.move-row .icon-book      svg { color: var(--cc-book); }
+.move-row .icon-brilliant svg { color: var(--cc-brilliant); }
+.move-row .icon-great     svg { color: var(--cc-great-find); }
+.move-row .icon-best      svg { color: var(--cc-best); }
+.move-row .icon-good      svg { color: var(--cc-good); }
+.move-row .icon-inaccuracy svg { color: var(--cc-inaccuracy); }
+.move-row .icon-miss      svg { color: var(--cc-miss, #5a9fd4); }
+.move-row .icon-mistake   svg { color: var(--cc-mistake); }
+.move-row .icon-blunder   svg { color: var(--cc-blunder); }
 /* SVG inside the component is rendered as children, so we target
    svg inside the icon span. */
 .move-icon svg { display: block; }
@@ -1107,16 +1599,77 @@ body {
    keep the icon visible over the green highlight. */
 .move-cell.active .move-icon svg { filter: brightness(1.3); }
 
-.move-time {
-  font-size: 11px;
-  color: var(--cc-text-dim);
+/* Lichess-style: eval value next to each move, plus a small triangle
+   for sub-variations. */
+.move-eval {
   display: flex;
   align-items: center;
-  padding: 0 4px;
-  min-width: 32px;
   justify-content: flex-end;
+  min-width: 38px;
+  padding: 3px 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--cc-text-dim);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
+  user-select: none;
+}
+.move-eval.eval-positive { color: #84a98c; }
+.move-eval.eval-negative { color: #c97a7a; }
+.move-variation {
+  background: transparent;
+  border: 0;
+  color: var(--cc-text-dim);
+  font-size: 10px;
+  cursor: pointer;
+  padding: 0 4px;
+  margin: 0 2px 0 0;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  border-radius: 3px;
+  line-height: 1;
+}
+.move-variation:hover { color: var(--cc-accent); background: var(--cc-bg-elev-3); }
+
+/* Lichess-style big eval number at the top of the move list */
+.move-list-eval-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 8px 8px;
+  border-bottom: 1px solid var(--cc-border);
+  font-variant-numeric: tabular-nums;
+  background: var(--cc-bg-elev-1);
+  color: var(--cc-text-bright);
+  transition: background 200ms cubic-bezier(.25, .1, .25, 1),
+              color 200ms cubic-bezier(.25, .1, .25, 1);
+}
+.move-list-eval-header.eval-positive {
+  background: #eee;
+  color: #222;
+}
+.move-list-eval-header.eval-negative {
+  background: #1a1a1a;
+  color: #f5f5f5;
+}
+.move-list-eval-value {
+  font-size: 22px;
+  font-weight: 700;
+  font-family: 'Inter', 'Roboto', 'Helvetica Neue', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  letter-spacing: 0.04em;
+  font-style: italic;
+}
+.move-list-eval-value.eval-positive,
+.move-list-eval-header.eval-positive .move-list-eval-value { color: #2a7a3a; }
+.move-list-eval-value.eval-negative,
+.move-list-eval-header.eval-negative .move-list-eval-value { color: #e8a4a4; }
+.move-list-eval-depth {
+  font-size: 11px;
+  color: var(--cc-text-dim);
+  font-weight: 600;
+  font-family: 'Inter', 'Roboto', system-ui, sans-serif;
 }
 
 /* Bulk-analysis progress inline in the move list */
@@ -1395,6 +1948,41 @@ body {
   font-family: inherit;
 }
 .danger-btn:hover { background: rgba(255, 80, 80, 0.1); }
+
+/* Color input */
+.color-picker {
+  width: 36px;
+  height: 32px;
+  padding: 2px;
+  border: 1px solid var(--cc-border-subtle);
+  border-radius: 6px;
+  background: var(--cc-bg-elev-2);
+  cursor: pointer;
+}
+
+/* Category checkboxes grid in Board Analysis settings */
+.category-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.category-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--cc-bg-elev-2);
+  border: 1px solid var(--cc-border-subtle);
+  border-radius: 999px;
+  padding: 4px 12px 4px 8px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.category-chip:hover { border-color: var(--cc-border-strong); }
+.category-chip input { margin: 0; accent-color: var(--cc-accent); }
+.category-label { color: var(--cc-text); font-weight: 500; }
+.setting-section-header { border-top: 1px solid var(--cc-border-subtle); padding-top: 12px; margin-top: 4px; }
 
 /* ============================================================
    New Game dialog
@@ -1690,7 +2278,38 @@ body {
   font-family: inherit;
 }
 .primary-action:hover { background: var(--cc-accent-hover); }
-.lichess-error {
+.primary-action:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Perf-type tabs (bullet / blitz / rapid / classical) */
+.lichess-perf-tabs {
+  display: flex;
+  gap: 0;
+  margin: 4px 0 8px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--cc-border-subtle);
+}
+.lichess-perf-tab {
+  flex: 1;
+  background: var(--cc-bg-elev-2);
+  color: var(--cc-text-muted);
+  border: none;
+  padding: 8px 4px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background var(--cc-transition), color var(--cc-transition);
+}
+.lichess-perf-tab:not(:last-child) {
+  border-right: 1px solid var(--cc-border-subtle);
+}
+.lichess-perf-tab:hover { background: var(--cc-bg-elev-3); color: var(--cc-text); }
+.lichess-perf-tab.active {
+  background: var(--cc-accent);
+  color: #fff;
+}
+/* Game History sub-tabs */ .gh-subtabs { display: flex; gap: 16px; margin: 0 0 12px; padding: 0 4px; border-bottom: 1px solid var(--cc-border-subtle); } .gh-subtab { background: transparent; border: none; padding: 8px 4px; margin-bottom: -1px; color: var(--cc-text-muted); font-size: 13px; font-weight: 600; cursor: pointer; font-family: inherit; border-bottom: 2px solid transparent; transition: color var(--cc-transition), border-color var(--cc-transition); } .gh-subtab:hover { color: var(--cc-text); } .gh-subtab.active { color: var(--cc-text-bright); border-bottom-color: var(--cc-accent); } .lichess-error {
   color: var(--cc-loss-bg);
   font-size: 13px;
   margin: 8px 0;
@@ -1766,4 +2385,108 @@ body {
   color: var(--cc-text-dim);
   font-size: 12px;
   margin-left: 6px;
+}
+
+/* ============================================================
+   Import / Export dialogs
+   ============================================================ */
+.import-dialog, .export-dialog {
+  width: min(560px, 92vw);
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+}
+.import-tabs {
+  display: flex;
+  gap: 0;
+  margin: 4px 0 8px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--cc-border-subtle);
+}
+.import-tab {
+  flex: 1;
+  background: var(--cc-bg-elev-2);
+  color: var(--cc-text-muted);
+  border: none;
+  padding: 10px 4px;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  text-align: center;
+  transition: background var(--cc-transition), color var(--cc-transition);
+}
+.import-tab:not(:last-child) {
+  border-right: 1px solid var(--cc-border-subtle);
+}
+.import-tab:hover { background: var(--cc-bg-elev-3); color: var(--cc-text); }
+.import-tab.active {
+  background: var(--cc-accent);
+  color: #fff;
+}
+.import-tab-content {
+  overflow-y: auto;
+  flex: 1;
+}
+.import-hint {
+  color: var(--cc-text-dim);
+  font-size: 13px;
+  margin: 8px 0;
+}
+.import-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--cc-bg-input);
+  color: var(--cc-text);
+  border: 1px solid var(--cc-border-subtle);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-family: ui-monospace, Consolas, monospace;
+  resize: vertical;
+}
+.import-textarea:focus {
+  outline: none;
+  border-color: var(--cc-accent);
+}
+.import-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+.export-section {
+  margin-bottom: 16px;
+}
+.export-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--cc-text-bright);
+}
+.export-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--cc-bg-input);
+  color: var(--cc-text);
+  border: 1px solid var(--cc-border-subtle);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-family: ui-monospace, Consolas, monospace;
+  resize: vertical;
+}
+.export-fen-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--cc-bg-input);
+  color: var(--cc-text);
+  border: 1px solid var(--cc-border-subtle);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-family: ui-monospace, Consolas, monospace;
 }

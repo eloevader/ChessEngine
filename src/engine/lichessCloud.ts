@@ -16,11 +16,11 @@ export async function fetchLichessEval(fen: string, multiPv = 1): Promise<Liches
   const url = `${API}?fen=${encodeURIComponent(fen)}&multiPv=${multiPv}`;
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  const token = localStorage.getItem('lichess_personal_token') || localStorage.getItem('lichess_access_token');
+  if (token) headers['Authorization'] = `Bearer ${token}`;
   try {
-    const res = await fetch(url, {
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    });
+    const res = await fetch(url, { headers, signal: controller.signal });
     if (!res.ok) {
       // 404 just means Lichess doesn't have this position in its cloud
       // database. Not an error worth logging — Stockfish will still evaluate.

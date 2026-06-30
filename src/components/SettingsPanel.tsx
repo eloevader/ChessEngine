@@ -1,7 +1,20 @@
 import { useSettingsDraft } from '../settings/SettingsStore';
 import type { AnimationSpeed, AnimationStyle, SoundPack, CoordDisplay, EvalBarPosition } from '../settings/SettingsStore';
+import type { MoveTag } from '../chess/classifier';
 import { BOARD_THEMES, getTheme } from '../chess/themes';
 import { PIECE_SETS, pieceImageUrl, type PieceSetId } from '../chess/pieces';
+
+function rgbaToHex(val: string): string {
+  const m = val.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+  if (m) {
+    const r = Math.min(255, Math.max(0, parseInt(m[1])));
+    const g = Math.min(255, Math.max(0, parseInt(m[2])));
+    const b = Math.min(255, Math.max(0, parseInt(m[3])));
+    return '#' + [r, g, b].map((c) => c.toString(16).padStart(2, '0')).join('');
+  }
+  if (/^#[0-9a-fA-F]{6}$/.test(val)) return val;
+  return '#000000';
+}
 
 interface SettingsPanelProps {
   open: boolean;
@@ -225,35 +238,24 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
           </section>
 
           <section className="settings-section">
-            <h3>Engine</h3>
+            <h3>Lichess</h3>
             <div className="setting-row">
-              <label>Engine backend</label>
-              <div className="seg-group">
-                <button
-                  className={`seg ${draft.engineMode === 'local' ? 'selected' : ''}`}
-                  onClick={() => updateDraft({ engineMode: 'local' })}
-                  title="Connect to stockfish-bridge.js via WebSocket"
-                >
-                  Local bridge
-                </button>
-                <button
-                  className={`seg ${draft.engineMode === 'wasm' ? 'selected' : ''}`}
-                  onClick={() => updateDraft({ engineMode: 'wasm' })}
-                  title="Run Stockfish in-browser via WebAssembly"
-                >
-                  In-browser (WASM)
-                </button>
-              </div>
+              <label>Personal API token</label>
+              <input
+                type="password"
+                className="input-text"
+                placeholder="lip_..."
+                value={draft.lichessToken}
+                onChange={(e) => updateDraft({ lichessToken: e.target.value })}
+              />
             </div>
-            {draft.engineMode === 'wasm' && (
-              <p className="setting-note">
-                WASM mode requires{' '}
-                <code>Cross-Origin-Embedder-Policy: require-corp</code> and{' '}
-                <code>Cross-Origin-Opener-Policy: same-origin</code> headers
-                on the deployment (the dev server already has them). If
-                these headers are missing, the engine may fail silently.
-              </p>
-            )}
+            <p className="setting-note">
+              Create a token at{' '}
+              <a href="https://lichess.org/account/oauth/token" target="_blank" rel="noreferrer">
+                lichess.org/account/oauth/token
+              </a>
+              {' '}with <code>Board:play</code> and <code>Engine:read</code> scopes.
+            </p>
           </section>
 
           <section className="settings-section">
@@ -306,13 +308,35 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
               />
             </div>
             <div className="setting-row">
-              <label>Show move notation on board</label>
+              <label>Show best-line arrows</label>
               <input
                 type="checkbox"
-                checked={draft.moveNotationOnBoard}
-                onChange={(e) => updateDraft({ moveNotationOnBoard: e.target.checked })}
+                checked={draft.showAnalysisLines}
+                onChange={(e) => updateDraft({ showAnalysisLines: e.target.checked })}
               />
             </div>
+            {draft.showAnalysisLines && (
+              <div className="setting-row">
+                <label>Number of best lines</label>
+                <div className="seg-group">
+                  {[1, 2, 3].map((n) => (
+                    <button
+                      key={n}
+                      className={`seg ${draft.analysisLineCount === n ? 'selected' : ''}`}
+                      onClick={() =>
+                        updateDraft({ analysisLineCount: n as 1 | 2 | 3 })
+                      }
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+
+          <section className="settings-section">
+            <h3>Board Analysis</h3>
             <div className="setting-row">
               <label>Show eval bar</label>
               <input
@@ -337,6 +361,36 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                 </div>
               </div>
             )}
+            <div className="setting-row">
+              <label>Engine threads</label>
+              <div className="seg-group">
+                {([1, 2, 4, 8] as const).map((n) => (
+                  <button
+                    key={n}
+                    className={`seg ${draft.engineThreads === n ? 'selected' : ''}`}
+                    onClick={() => updateDraft({ engineThreads: n })}
+                    title={`${n} thread${n > 1 ? 's' : ''} — each thread searches in parallel`}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="setting-row">
+              <label>Engine depth</label>
+              <div className="seg-group">
+                {([14, 18, 22, 26] as const).map((d) => (
+                  <button
+                    key={d}
+                    className={`seg ${draft.engineDepth === d ? 'selected' : ''}`}
+                    onClick={() => updateDraft({ engineDepth: d })}
+                    title={`Depth ${d} — higher is slower but more accurate`}
+                  >
+                    {d}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="setting-row">
               <label>Show threat arrows</label>
               <input
@@ -367,31 +421,43 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
               </div>
             )}
             <div className="setting-row">
-              <label>Show best-line arrows</label>
+              <label>Last move highlight color</label>
               <input
-                type="checkbox"
-                checked={draft.showAnalysisLines}
-                onChange={(e) => updateDraft({ showAnalysisLines: e.target.checked })}
+                type="color"
+                value={rgbaToHex(draft.lastMoveColor)}
+                onChange={(e) => updateDraft({ lastMoveColor: e.target.value })}
+                className="color-picker"
               />
             </div>
-            {draft.showAnalysisLines && (
-              <div className="setting-row">
-                <label>Number of best lines</label>
-                <div className="seg-group">
-                  {[1, 2, 3].map((n) => (
-                    <button
-                      key={n}
-                      className={`seg ${draft.analysisLineCount === n ? 'selected' : ''}`}
-                      onClick={() =>
-                        updateDraft({ analysisLineCount: n as 1 | 2 | 3 })
-                      }
-                    >
-                      {n}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+            <div className="setting-row">
+              <label>Pre-move highlight color</label>
+              <input
+                type="color"
+                value={rgbaToHex(draft.preMoveColor)}
+                onChange={(e) => updateDraft({ preMoveColor: e.target.value })}
+                className="color-picker"
+              />
+            </div>
+            <div className="setting-row setting-section-header">
+              <label>Show move categories</label>
+            </div>
+            <div className="setting-row category-grid">
+              {(['brilliant', 'great', 'excellent', 'best', 'good', 'inaccuracy', 'miss', 'mistake', 'blunder', 'book'] as MoveTag[]).map((tag) => (
+                <label key={tag} className="category-chip">
+                  <input
+                    type="checkbox"
+                    checked={draft.reviewEnabledCategories.includes(tag)}
+                    onChange={(e) => {
+                      const next = e.target.checked
+                        ? [...draft.reviewEnabledCategories, tag]
+                        : draft.reviewEnabledCategories.filter((t) => t !== tag);
+                      updateDraft({ reviewEnabledCategories: next });
+                    }}
+                  />
+                  <span className="category-label">{tag.charAt(0).toUpperCase() + tag.slice(1)}</span>
+                </label>
+              ))}
+            </div>
           </section>
 
           <div className="settings-footer">

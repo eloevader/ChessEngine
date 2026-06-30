@@ -12,6 +12,9 @@ dist
 dist-ssr
 *.local
 
+# Environment variables (API tokens, secrets)
+.env
+
 # stockfish.wasm files are copied from node_modules via the Vite plugin
 /public/stockfish/
 

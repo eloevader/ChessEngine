@@ -1,0 +1,13 @@
+{
+  "name": "Chess Analyzer",
+  "short_name": "Chess",
+  "description": "Chess analysis board with Stockfish engine",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#1a1a2e",
+  "background_color": "#1a1a2e",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

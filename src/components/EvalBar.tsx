@@ -1,35 +1,41 @@
+import { useEffect, useRef, useState } from 'react';
+
 interface EvalBarProps {
-  /** Score in centipawns. Positive = white advantage. null = unknown / not yet evaluated. */
   scoreCp: number | null;
-  /** Mate in N. Positive = white mates, negative = black mates. null = no mate. */
   scoreMate: number | null;
-  /** Whether to show the score text. */
   showText?: boolean;
-  /** Optional title for screen readers. */
   title?: string;
-  /** Layout orientation. */
   orientation?: 'vertical' | 'horizontal';
-  /** Position around the board (affects which side the text label appears on). */
   position?: 'left' | 'right' | 'top' | 'bottom';
-  /** Engine status — when 'thinking' and no score yet, we still want to
-   *  display a non-empty bar so the user knows the engine is alive. */
   status?: 'idle' | 'loading' | 'ready' | 'thinking' | 'error';
-  /** Latest best line (used to extract depth during the warm-up window). */
   bestLine?: { depth: number } | null;
 }
 
-/** Maps a centipawn score to a 0-1 fraction for the white-bar height.
- *  Uses a tanh-like curve so 0 = 0.5, +100cp = ~0.55, +500cp = ~0.73, +1000cp = ~0.85. */
-function scoreToFraction(cp: number): number {
-  if (!Number.isFinite(cp)) return 0.5;
-  const x = Math.max(-1500, Math.min(1500, cp));
-  return 0.5 + 0.5 * Math.tanh(x / 400);
+/** Maps an eval category to a fraction for the bar. Clamped at ±500 cp so
+ *  +5 and +9 both look «winning» without a visual jump. */
+function labelToFraction(cp: number): number {
+  const clamped = Math.max(-500, Math.min(500, cp));
+  return 0.5 + 0.5 * Math.tanh(clamped / 400);
 }
 
 function isValidScore(cp: number | null, mate: number | null): boolean {
   if (mate !== null && Number.isFinite(mate)) return true;
-  if (cp !== null && Number.isFinite(cp)) return true;
-  return false;
+  return cp !== null && Number.isFinite(cp);
+}
+
+function evalLabel(cp: number | null, mate: number | null): string {
+  if (mate !== null && Number.isFinite(mate)) {
+    if (mate === 0) return 'Equal';
+    return mate > 0 ? `M${mate}` : `-M${Math.abs(mate)}`;
+  }
+  if (cp === null || !Number.isFinite(cp)) return '…';
+  if (cp >= 400)  return 'White winning';
+  if (cp >= 150)  return 'White better';
+  if (cp >= 50)   return 'White slightly better';
+  if (cp > -50)   return 'Equal';
+  if (cp <= -400) return 'Black winning';
+  if (cp <= -150) return 'Black better';
+  return 'Black slightly better';
 }
 
 export function EvalBar({
@@ -43,68 +49,80 @@ export function EvalBar({
   bestLine = null,
 }: EvalBarProps) {
   const hasScore = isValidScore(scoreCp, scoreMate);
+  const [animatedCp, setAnimatedCp] = useState<number | null>(scoreCp);
+  const targetRef = useRef<number | null>(scoreCp);
+  const rafRef = useRef<number | null>(null);
+  const lastUpdateRef = useRef<number>(performance.now());
+
+  useEffect(() => {
+    targetRef.current = scoreCp;
+    if (scoreCp === null) { setAnimatedCp(null); return; }
+    if (animatedCp === null) { setAnimatedCp(scoreCp); return; }
+    // Animate smoothly even when the sign changes (white→black).
+    // The previous snap logic looked like a "flip" to the user when
+    // the eval crossed zero during navigation; the smoother
+    // exponential approach is calmer and reads as a single motion.
+    if (rafRef.current !== null) return;
+    const tick = (now: number) => {
+      const dt = (now - lastUpdateRef.current) / 1000;
+      lastUpdateRef.current = now;
+      const current = targetRef.current;
+      if (current === null) { rafRef.current = null; return; }
+      setAnimatedCp((prev) => {
+        if (prev === null) return current;
+        // Slightly slower time-constant (140ms) so the swing across
+        // zero reads as a single arc instead of a snap.
+        const tau = 0.14;
+        const alpha = 1 - Math.exp(-dt / tau);
+        return prev + (current - prev) * alpha;
+      });
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    };
+  }, [scoreCp]);
 
   let fraction = 0.5;
   let label = '';
   let mateInProgress = false;
 
   if (!hasScore) {
-    // No real score yet. If Stockfish is already reporting a line
-    // (e.g. depth 3) but no `score cp` has arrived, show the depth so
-    // the bar reads as "alive". Otherwise show the "thinking" dots.
-    if (bestLine && bestLine.depth > 0) {
-      label = `d${bestLine.depth}`;
-    } else if (status === 'loading') {
-      label = '…';
-    } else if (status === 'error') {
-      label = '!';
-    } else {
-      label = '…';
-    }
+    if (bestLine && bestLine.depth > 0) label = `d${bestLine.depth}`;
+    else if (status === 'loading') label = '…';
+    else if (status === 'error') label = '!';
+    else label = '…';
   } else if (scoreMate !== null && Number.isFinite(scoreMate)) {
-    if (scoreMate === 0) {
-      fraction = 0.5;
-      label = '0';
-    } else if (scoreMate > 0) {
-      fraction = 1;
-      label = `M${Math.abs(scoreMate)}`;
-    } else {
-      fraction = 0;
-      label = `M${Math.abs(scoreMate)}`;
-    }
-  } else if (scoreCp !== null && Number.isFinite(scoreCp)) {
-    fraction = scoreToFraction(scoreCp);
-    // Suppress the "0.00" dance: if the engine's first info line
-    // is depth 1 with cp=0, we'd briefly flash "+0.00" before the
-    // real eval arrives. Instead, show "d1" until the depth grows
-    // past 1, OR keep showing the depth-only label if the eval is
-    // exactly 0 at very low depth.
-    const abs = Math.abs(scoreCp);
-    if (abs < 5 && bestLine && bestLine.depth <= 2) {
+    if (scoreMate === 0) { fraction = 0.5; label = 'Equal'; }
+    else if (scoreMate > 0) { fraction = labelToFraction(1000); label = `M${scoreMate}`; }
+    else { fraction = labelToFraction(-1000); label = `-M${Math.abs(scoreMate)}`; }
+  } else if (animatedCp !== null && Number.isFinite(animatedCp)) {
+    fraction = labelToFraction(animatedCp);
+    if (Math.abs(animatedCp) < 5 && bestLine && bestLine.depth <= 2) {
       label = `d${bestLine.depth}`;
     } else {
-      if (abs >= 1000) {
-        label = (scoreCp / 100).toFixed(1);
-      } else if (abs >= 100) {
-        label = (scoreCp / 100).toFixed(2);
-      } else {
-        label = (scoreCp / 100).toFixed(2);
-      }
-      if (scoreCp > 0) label = '+' + label;
+      label = evalLabel(animatedCp, null);
     }
-    mateInProgress = false;
+  } else if (scoreCp !== null) {
+    fraction = labelToFraction(scoreCp);
+    if (Math.abs(scoreCp) < 5 && bestLine && bestLine.depth <= 2) {
+      label = `d${bestLine.depth}`;
+    } else {
+      label = evalLabel(scoreCp, null);
+    }
   }
 
-  // Detect "engine is now looking at a forced mate" from a recent best line
-  // (e.g. depth-1 reports a mate). The bar should show "M3" etc.
-  if (scoreMate !== null && Number.isFinite(scoreMate) && scoreMate !== 0) {
-    mateInProgress = true;
-  }
+  if (scoreMate !== null && Number.isFinite(scoreMate) && scoreMate !== 0) mateInProgress = true;
 
   const isHorizontal = orientation === 'horizontal';
-  // For vertical bars, the score label is always on the black side (top for white-bottom orientation).
-  // For horizontal bars, the score label is on the left edge.
-  const labelOnBlackSide = true;
+  // Place the label dead-center on the bar. Use `mix-blend-mode: difference`
+  // on white text so it inverts to black when it overlaps the white section
+  // and stays white on the black section.
+  const labelEl = showText ? (
+    <span className="eval-label eval-label-centered">{label}</span>
+  ) : null;
 
   return (
     <div
@@ -115,32 +133,20 @@ export function EvalBar({
     >
       {isHorizontal ? (
         <>
-          <div
-            className="eval-bar-white-h"
-            style={{ width: `${fraction * 100}%` }}
-          />
-          <div
-            className="eval-bar-black-h"
-            style={{ width: `${(1 - fraction) * 100}%` }}
-          >
-            {showText && <span className="eval-label eval-label-inline">{label}</span>}
-          </div>
+          <div className="eval-bar-white-h" style={{ width: `${fraction * 100}%` }} />
+          <div className="eval-bar-black-h" style={{ width: `${(1 - fraction) * 100}%` }} />
+          {labelEl}
         </>
       ) : (
         <>
-          <div className="eval-bar-black" style={{ height: `${(1 - fraction) * 100}%` }}>
-            {showText && labelOnBlackSide && (
-              <span className="eval-label eval-label-bottom">{label}</span>
-            )}
-          </div>
+          <div className="eval-bar-black" style={{ height: `${(1 - fraction) * 100}%` }} />
           <div className="eval-bar-white" style={{ height: `${fraction * 100}%` }} />
+          {labelEl}
         </>
       )}
       {!hasScore && (
         <div className="eval-bar-think" aria-hidden="true">
-          <span className="dot" />
-          <span className="dot" />
-          <span className="dot" />
+          <span className="dot" /><span className="dot" /><span className="dot" />
         </div>
       )}
       {mateInProgress && <div className="eval-bar-mate-badge">M</div>}

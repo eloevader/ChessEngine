@@ -11,6 +11,11 @@ console.info(
   'color:#9da0ad',
 )
 
+// Register service worker for PWA
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js')
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

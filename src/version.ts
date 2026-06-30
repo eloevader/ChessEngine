@@ -5,8 +5,8 @@
 
 declare const __BUILD_DATE__: string;
 
-export const APP_VERSION = '0.9.3-beta';
-export const APP_NAME = 'Chess Analyzer (beta)';
+export const APP_VERSION = '0.18.46';
+export const APP_NAME = 'Chess Analyzer';
 export const BUILD_DATE =
   typeof __BUILD_DATE__ !== 'undefined'
     ? (__BUILD_DATE__ as string)
