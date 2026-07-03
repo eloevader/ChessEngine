@@ -11,8 +11,11 @@ import { ClockDisplay } from './components/ClockDisplay';
 import { NewGameDialog } from './components/NewGameDialog';
 import { ImportDialog } from './components/ImportDialog';
 import { ExportDialog } from './components/ExportDialog';
+import { CaptureGameDialog } from './components/CaptureGameDialog';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { GameHistory } from './components/GameHistory';
+import { GameResultDialog } from './components/GameResultDialog';
+import { ReviewPanel } from './components/ReviewPanel';
 import { GameState, type LegalMove } from './chess/GameState';
 import type { Piece, Square } from './chess/types';
 import {
@@ -31,12 +34,15 @@ import { useEngine } from './engine/useEngine';
 import { useChessClock } from './chess/ChessClock';
 import { useLiveAttacks, type Arrow, type ArrowColor } from './chess/threats';
 import { useMoveClassification } from './chess/useMoveClassification';
+import { FONTS } from './settings/fonts';
 import type { MoveTag } from './chess/classifier';
 import { APP_VERSION } from './version';
-import { getStoredToken, fetchLichessProfile } from './api/lichessAuth';
-import { createAiChallenge, createChallenge, makeBoardMove, resignGame } from './api/lichessClient';
+import { loginWithLichess, clearAuth, getStoredToken, handleAuthCallback, fetchLichessProfile } from './api/lichessAuth';
+import { createChallenge, createOpenChallenge, getMyUsername, makeBoardMove, resignGame, acceptChallenge, fetchOnlineGames, cancelChallenge, fetchOutgoingChallenges, fetchIncomingChallenges, fetchChallenge } from './api/lichessClient';
 import { streamGameEvents } from './api/lichessBoard';
+import { streamEvents } from './api/lichessEventStream';
 import type { LichessGameFull, GameStateEvent } from './types/lichess';
+import { WaitingDialog } from './components/WaitingDialog';
 import './App.css';
 
 // ---------------- Types ----------------
@@ -63,17 +69,47 @@ interface GameConfig {
   timeMin: number;
   timeSec: number;
   increment: number;
+  rated?: boolean;
+  joinUrl?: string;
 }
 
 type GameEndReason =
   | { kind: 'resign'; side: 'w' | 'b' }
+  | { kind: 'checkmate'; side: 'w' | 'b' }
   | { kind: 'draw' }
   | null;
 
 // ---------------- Pure helpers ----------------
 
+import { Chess } from 'chess.js';
+
 const game = new GameState();
 const INITIAL_FEN = game.fen();
+
+/** Convert a UCI principal variation (e.g. ["b7a8q", "c7c8q"]) into
+ *  Standard Algebraic Notation (e.g. ["bxa8=Q+", "Rxc8"]).  The engine
+ *  emits raw UCI; chess.com / Lichess style "Best line: Nxd5+" needs
+ *  SAN.  We rebuild a `Chess` instance from the FEN, replay each move
+ *  one by one, and grab the resulting SAN.  Falls back to the raw UCI
+ *  string on any parse failure. */
+function convertPvToSan(fen: string, pv: string[]): string[] {
+  if (!pv || pv.length === 0) return [];
+  const chess = new Chess(fen);
+  const out: string[] = [];
+  for (const uci of pv) {
+    try {
+      const move = chess.move(uci);
+      if (move) {
+        out.push(move.san);
+      } else {
+        out.push(uci);
+      }
+    } catch {
+      out.push(uci);
+    }
+  }
+  return out;
+}
 
 function buildBoard(fen: string): (Piece | null)[][] {
   const placement = fen.split(' ')[0];
@@ -123,7 +159,7 @@ function pickEngineSide(playerSide: PlayerSide): 'w' | 'b' {
 
 function App() {
   const settings = useSettings();
-  const { emit } = useSound();
+  const { emit, emitCheckmate } = useSound();
   const engine = useEngine();
   const clock = useChessClock();
   // Destructure the bits of the engine we use inside effects so each dep is a
@@ -164,6 +200,10 @@ function App() {
   const [drawOffer, setDrawOffer] = useState<'w' | 'b' | null>(null);
   /** True after the user clicks "Review" on the post-game prompt. */
   const [reviewing, setReviewing] = useState(false);
+  /** Incremented on each game import to force re-trigger the review
+   *  classification effect when a second game is imported while already
+   *  in review mode. */
+  const [reviewGeneration, setReviewGeneration] = useState(0);
   /** User-drawn arrows on the board (chess.com style). */
   const [arrows, setArrows] = useState<Arrow[]>([]);
   /** Single-square color highlights (right-click without drag). */
@@ -172,10 +212,13 @@ function App() {
   );
   /** Currently selected arrow color for the next right-click drag. */
   const [arrowColor, setArrowColor] = useState<ArrowColor>('green');
+  const [customColor, setCustomColor] = useState('#769b3f');
 /** Lichess import dialog open/closed. */
 const [lichessOpen, setLichessOpen] = useState(false);
 /** Export dialog open/closed. */
 const [exportOpen, setExportOpen] = useState(false);
+/** Capture game video dialog open/closed. */
+const [captureGameOpen, setCaptureGameOpen] = useState(false);
 /** Game history dialog open/closed. */
 const [historyOpen, setHistoryOpen] = useState(false);
   /** Last imported Lichess game's headers (for display). */
@@ -193,6 +236,23 @@ const [historyOpen, setHistoryOpen] = useState(false);
    *  them there.  null when they're playing through the review as
    *  intended. */
   const [analysisFromReviewPly, setAnalysisFromReviewPly] = useState<number | null>(null);
+  /** Last game config (for rematch). */
+  const lastGameConfigRef = useRef<GameConfig | null>(null);
+  /** Show the game-result dialog (after a computer/online game ends). */
+  const [showGameResult, setShowGameResult] = useState(false);
+  /** Tracks which gameEndReason we've already shown the dialog for.
+   *  Without this, the effect that shows the dialog re-triggers when
+   *  the user clicks "Game Review" (which calls setShowGameResult(false)
+   *  followed by setReviewing(true) / jumpToPly(0) — those re-renders
+   *  flip the `!showGameResult` condition back to true and re-open
+   *  the modal).  We key on the gameEndReason so a new game-end
+   *  event re-shows the dialog, but dismissing it for the current
+   *  event keeps it dismissed. */
+  const shownGameResultFor = useRef<string | null>(null);
+  /** Series score across rematches (e.g. { white: 2, black: 1, draws: 0 }). */
+  const [seriesScore, setSeriesScore] = useState({ white: 0, black: 0, draws: 0 });
+  /** Which sidebar tab is active: move list or review summary. */
+  const [sidebarTab, setSidebarTab] = useState<'moves' | 'review'>('moves');
   /** Queue of pre-moves (vs-computer mode only). Each move is played
    *  in order as soon as it becomes the human's turn. The user can
    *  queue several moves ahead during the engine's thinking time —
@@ -215,11 +275,28 @@ const [historyOpen, setHistoryOpen] = useState(false);
   // -------- Online game state --------
   const [onlineGameId, setOnlineGameId] = useState<string | null>(null);
   const [onlineOpponentName, setOnlineOpponentName] = useState<string | null>(null);
+  const [onlinePlayerColor, setOnlinePlayerColor] = useState<'w' | 'b' | null>(null);
+  const [onlineWaiting, setOnlineWaiting] = useState(false);
+  const [lichessUsername, setLichessUsername] = useState<string | null>(null);
+  const [onlinePlayerNames, setOnlinePlayerNames] = useState<{ white: string; whiteRating?: number; black: string; blackRating?: number } | null>(null);
+  const [onlineConnected, setOnlineConnected] = useState(false);
+  const lichessUsernameRef = useRef<string | null>(null);
+  lichessUsernameRef.current = lichessUsername;
   const onlineTimeConfigRef = useRef<{ limit: number; increment: number }>({ limit: 0, increment: 0 });
+  const onlineRatedRef = useRef(false);
   const onlineAbortRef = useRef<AbortController | null>(null);
+  const onlineChallengeAbortedRef = useRef(false);
   const onlineGameIdRef = useRef<string | null>(null);
+  const onlineStreamRef = useRef<AbortController | null>(null);
+  const onlineOpponentNameRef = useRef<string | null>(null);
+  onlineOpponentNameRef.current = onlineOpponentName;
+  const onlineJoiningRef = useRef(false);
   // Keep ref in sync with state.
   onlineGameIdRef.current = onlineGameId;
+  const onlineEventStreamRef = useRef<AbortController | null>(null);
+  const onlineSeekingRef = useRef(false);
+  const onlinePollTimerRef = useRef<any>(null);
+  const openChallengeIdRef = useRef<string | null>(null);
 
   // -------- Derived state --------
   const snapshot = game.snapshot();
@@ -252,18 +329,13 @@ const [historyOpen, setHistoryOpen] = useState(false);
   // Move classification: only enabled in analysis / review. In live
   // play (local or computer) we don't run the classifier so the
   // engine doesn't have to evaluate historical positions.
-  // Uses combined depth 18 + movetime: stop at whichever hits first.
-  // 1000ms gives deeper hunches than 200ms and keeps total review ~50-60s.
-  const movetime = 1000;
-  const depth = 22;
-
   const moveClassifications = useMoveClassification({
     history: fullHistory,
     viewPly,
     enabled: reviewing,
     lineCount: settings.showAnalysisLines ? settings.analysisLineCount : 1,
-    movetime,
-    depth,
+    depth: settings.engineDepth,
+    deepAnalysis: settings.deepAnalysis,
   });
 
   // Auto-start review when entering review mode
@@ -278,7 +350,8 @@ const [historyOpen, setHistoryOpen] = useState(false);
     return () => {
       cancelReviewRef.current();
     };
-  }, [reviewing]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewing, reviewGeneration]);
   // Convert the engine's top-N principal variations at the current
   // viewPly into arrows drawn on the board. Each PV is a list of
   // moves in UCI (e2e4, e7e5, ...) — we turn them into (from→to)
@@ -325,7 +398,9 @@ const [historyOpen, setHistoryOpen] = useState(false);
 
   // Per-square map of move annotations for the move the user is
   // currently viewing. Keyed by the move's destination square (the
-  // piece's NEW position — chess.com style).
+  // piece's NEW position — chess.com style).  Respects the user's
+  // enabled-categories setting so unchecked tags don't appear on
+  // the board.
   const moveTagsByTo = useMemo(() => {
     const out = new Map<Square, { tag: MoveTag; label: string }>();
     if (viewPly <= 0) return out;
@@ -333,6 +408,7 @@ const [historyOpen, setHistoryOpen] = useState(false);
     const c = moveClassifications.classifications[viewPly - 1];
     if (!c) return out;
     if (c.classification.tag === '?') return out;
+    if (!settings.reviewEnabledCategories.includes(c.classification.tag)) return out;
     // We need the destination square. The lastMove in App state
     // tracks the most recent move, but if the user has navigated
     // back, lastMove still reflects the latest played move (not
@@ -354,7 +430,7 @@ const [historyOpen, setHistoryOpen] = useState(false);
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewPly, fullHistory, moveClassifications.classifications]);
+  }, [viewPly, fullHistory, moveClassifications.classifications, settings.reviewEnabledCategories]);
 
   // Pre-built array of `{ san }` for MoveHistory. Computed here
   // (outside the side-panel JSX) so the useMemo always runs every
@@ -384,6 +460,39 @@ const [historyOpen, setHistoryOpen] = useState(false);
     for (const [k, v] of Object.entries(css)) root.style.setProperty(k, v);
   }, [theme, effectiveLight, effectiveDark, settings.lastMoveColor, settings.preMoveColor]);
 
+  // -------- Font --------
+  // Apply the user's chosen font family to the root element so the
+  // entire UI inherits it.  Also inject a <link> tag for web fonts
+  // (Google Fonts) so the browser actually loads the font file.
+  useEffect(() => {
+    const root = document.documentElement;
+    if (settings.fontFamily) {
+      root.style.setProperty('--cc-font-family', settings.fontFamily);
+    } else {
+      root.style.removeProperty('--cc-font-family');
+    }
+    // Inject Google Fonts link for the selected font, if any.
+    // Look up the font by its CSS stack — match the first quoted
+    // family name against our font list.  If the font is a system
+    // font, there's no URL to inject.
+    const m = settings.fontFamily.match(/^["']([^"']+)["']/);
+    const familyName = m ? m[1] : '';
+    const font = FONTS.find((f) => f.stack.includes(`"${familyName}"`));
+    const url = font?.url;
+    let link = document.getElementById('cc-font-link') as HTMLLinkElement | null;
+    if (url) {
+      if (!link) {
+        link = document.createElement('link');
+        link.id = 'cc-font-link';
+        link.rel = 'stylesheet';
+        document.head.appendChild(link);
+      }
+      if (link.href !== url) link.href = url;
+    } else if (link) {
+      link.remove();
+    }
+  }, [settings.fontFamily]);
+
   // -------- Move execution --------
   // tryMove is a stable callback — internal closures that depend
   // on `clock`, `engine`, `game`, etc. read from refs so the
@@ -411,6 +520,82 @@ const [historyOpen, setHistoryOpen] = useState(false);
   clockAddIncrementRef.current = clock.addIncrement;
   const emitRef = useRef(emit);
   emitRef.current = emit;
+
+  // Ref to the board column.  Used by the dynamic-sizing effect
+  // below to measure available height and shrink the board to fit.
+  const boardColumnRef = useRef<HTMLDivElement | null>(null);
+
+  // Dynamic board size (px).  Calculated from the column's available
+  // height vs. width: the board is the largest square that fits in
+  // the column without overflow.  This replaces the old static
+  // `min(100%, calc(100dvh - 56px - 220px))` heuristic, which
+  // underestimated the chrome (move strip + player strips + bottom
+  // controls + status pill + frame padding) and let the board
+  // overflow the viewport on short screens.
+  //
+  // Chrome calculation walks both the column's direct children AND
+  // the .cc-board-container's children (except the board frame
+  // itself) so that all the stacked elements — move strip, player
+  // strips, bottom controls, status pill — are accounted for.
+  const [boardSize, setBoardSize] = useState<number | null>(null);
+  useEffect(() => {
+    const el = boardColumnRef.current;
+    if (!el) return;
+    const measureEl = (node: HTMLElement): number => {
+      const cs = getComputedStyle(node);
+      const mt = parseFloat(cs.marginTop) || 0;
+      const mb = parseFloat(cs.marginBottom) || 0;
+      return node.offsetHeight + mt + mb;
+    };
+    const calc = () => {
+      const columnRect = el.getBoundingClientRect();
+      const columnWidth = columnRect.width;
+      // Sum chrome: all children of the column EXCEPT the
+      // .cc-board-container (which is what we're sizing), PLUS all
+      // children of the container EXCEPT the .cc-board-frame (which
+      // is square and whose height equals the board size we compute).
+      let chrome = 0;
+      for (const child of Array.from(el.children) as HTMLElement[]) {
+        if (child.classList.contains('cc-board-container')) {
+          // Recurse into the container: measure its non-frame children.
+          for (const inner of Array.from(child.children) as HTMLElement[]) {
+            if (inner.classList.contains('cc-board-frame')) continue;
+            chrome += measureEl(inner);
+          }
+          // Add the container's own padding (none currently, but safe).
+          const ccs = getComputedStyle(child);
+          chrome += (parseFloat(ccs.paddingTop) || 0) + (parseFloat(ccs.paddingBottom) || 0);
+          // Add the container's gap * (number of children - 1).
+          const innerGap = parseFloat(ccs.rowGap || ccs.gap) || 0;
+          if (child.children.length > 1) chrome += innerGap * (child.children.length - 1);
+        } else {
+          chrome += measureEl(child);
+        }
+      }
+      const cs = getComputedStyle(el);
+      const pt = parseFloat(cs.paddingTop) || 0;
+      const pb = parseFloat(cs.paddingBottom) || 0;
+      chrome += pt + pb;
+      // The gap between the column's flex children.
+      const rowGap = parseFloat(cs.rowGap || cs.gap) || 0;
+      const flexChildCount = el.children.length;
+      if (flexChildCount > 1) chrome += rowGap * (flexChildCount - 1);
+      const available = columnRect.height - chrome;
+      const size = Math.max(0, Math.min(columnWidth, available));
+      // Clamp to a reasonable minimum so the board is always usable
+      // but never larger than what fits.
+      setBoardSize(size > 0 ? Math.max(160, size) : null);
+    };
+    calc();
+    const ro = new ResizeObserver(calc);
+    ro.observe(el);
+    // Also observe the window so font-load / zoom changes recalc.
+    window.addEventListener('resize', calc);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', calc);
+    };
+  }, []);
 
   const tryMove = useCallback(
     (from: Square, to: Square, promotion?: 'q' | 'r' | 'b' | 'n') => {
@@ -496,18 +681,32 @@ const [historyOpen, setHistoryOpen] = useState(false);
       }
 
       const emit = emitRef.current;
-      if (result.isCastle) emit({ type: 'castle', move: result });
-      else if (result.isCapture) emit({ type: 'capture', move: result });
-      else emit({ type: 'move', move: result });
-
       const nextSnap = g.snapshot();
       if (nextSnap.isCheckmate) {
-        emit({ type: 'checkmate' });
-        setGameEndReason({ kind: 'resign', side: nextSnap.turn === 'w' ? 'b' : 'w' });
+        // Checkmate: the checkmate sting + the side-aware result
+        // (victory for the side that just moved, defeat for the
+        // side that was mated).  emitCheckmate schedules the side
+        // result after a 700ms delay so the checkmate sting finishes
+        // first.  No move/capture/castle sting — the checkmate
+        // sound replaces it (chess.com behavior).
+        const winner = result.color; // side that just moved
+        emitCheckmate(winner);
+        setGameEndReason({ kind: 'checkmate', side: winner });
       } else if (nextSnap.isStalemate || nextSnap.isDraw) {
         emit({ type: 'draw' });
         if (nextSnap.isStalemate) setGameEndReason({ kind: 'draw' });
-      } else if (nextSnap.inCheck) emit({ type: 'check' });
+      } else if (nextSnap.inCheck) {
+        // Check: only the check sting, NOT the move sting
+        // (chess.com behavior — a checking move is more
+        // noteworthy than a quiet move, so we skip the move sound
+        // and let the check sound be the only cue).
+        emit({ type: 'check' });
+      } else {
+        // Quiet move: play the appropriate move sting.
+        if (result.isCastle) emit({ type: 'castle', move: result });
+        else if (result.isCapture) emit({ type: 'capture', move: result });
+        else emit({ type: 'move', move: result });
+      }
 
       // Send move to Lichess if playing online
       const gameId = onlineGameIdRef.current;
@@ -543,6 +742,10 @@ const [historyOpen, setHistoryOpen] = useState(false);
       snapshot.turn === engineSide
     ) {
       return false; // engine is thinking — pre-move only
+    }
+    if (settings.gameMode === 'online') {
+      if (onlineWaiting || onlinePlayerColor === null) return false; // waiting for game to start
+      if (snapshot.turn !== onlinePlayerColor) return false; // opponent's turn
     }
     return true;
   };
@@ -795,6 +998,11 @@ const [historyOpen, setHistoryOpen] = useState(false);
     setSquareHighlights(new Map());
     setPreMoveQueue([]);
     setPendingPreMoveFrom(null);
+    setShowGameResult(false);
+    setSidebarTab('moves');
+    setOnlinePlayerColor(null);
+    setOnlineWaiting(false);
+    setOnlineConnected(false);
   };
 
   // -------- Arrow drawing (right-click drag, chess.com style) --------
@@ -874,7 +1082,9 @@ const [historyOpen, setHistoryOpen] = useState(false);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const onStartNewGame = (config: GameConfig) => {
+  const onStartNewGame = (config: GameConfig, keepSeriesScore = false) => {
+    lastGameConfigRef.current = config;
+    if (!keepSeriesScore) setSeriesScore({ white: 0, black: 0, draws: 0 });
     resetGame();
 
     setCommittedSettings({
@@ -902,17 +1112,56 @@ const [historyOpen, setHistoryOpen] = useState(false);
         return;
       }
       setOnlineOpponentName(config.opponent ?? null);
+      onlineSeekingRef.current = false;
       const total = config.timeMin * 60 + config.timeSec;
       onlineTimeConfigRef.current = { limit: total, increment: config.increment };
-      setOnlineGameId('__pending__');
+      onlineRatedRef.current = config.rated ?? false;
+
+      const joinUrl = config.joinUrl?.trim();
+      if (joinUrl) {
+        // Join an existing challenge by URL
+        const match = joinUrl.match(/lichess\.org\/(\w+)/);
+        const parsedId = match?.[1];
+        if (parsedId) {
+          (async () => {
+            console.info('Joining challenge from URL:', parsedId);
+            let result = await acceptChallenge(parsedId);
+            if (!result.ok) {
+              result = await acceptChallenge(parsedId, 'white');
+            }
+            if (result.ok) {
+              console.info('Accepted challenge from URL:', parsedId, 'gameId:', result.gameId);
+              openChallengeIdRef.current = parsedId;
+              onlineJoiningRef.current = true;
+              // For open challenges, Lichess creates a NEW game after someone joins
+              // We need to wait for the event stream to receive gameStart with the new game ID
+              // OR poll for the game to appear
+              setOnlineGameId('__pending__');
+            } else {
+              console.error('Failed to accept challenge from URL');
+              setOnlineGameId(null);
+            }
+          })();
+        } else {
+          console.error('Could not parse game/challenge ID from URL:', joinUrl);
+          setOnlineGameId(null);
+        }
+      } else {
+        setOnlineGameId('__pending__');
+      }
     }
 
     if (isPlayMode(config.mode)) {
       const totalSeconds = config.timeMin * 60 + config.timeSec;
       if (totalSeconds > 0 || config.increment > 0) {
         clock.reset({ initialSeconds: totalSeconds, incrementSeconds: config.increment });
-        setClockEnabled(true);
-        clock.switchTo('w');
+        // Don't start the local clock if we're in online mode and waiting for opponent
+        if (config.mode === 'online') {
+          setClockEnabled(false);
+        } else {
+          setClockEnabled(true);
+          clock.switchTo('w');
+        }
       } else {
         clock.reset({ initialSeconds: 0, incrementSeconds: 0 });
         setClockEnabled(false);
@@ -925,29 +1174,111 @@ const [historyOpen, setHistoryOpen] = useState(false);
     setNewGameOpen(false);
   };
 
-  // -------- Online game effect --------
+// -------- Online game effect (retry stream on 404) --------
   useEffect(() => {
-    if (!onlineGameId || onlineGameId === '__pending__') return;
-
+    // Skip if already connected
+    if (onlineConnected) return;
+    
     const token = getStoredToken();
     if (!token) return;
 
+    // Only connect when we have the actual game ID (not __pending__)
+    // The event stream / polling will detect the game and set onlineGameId
+    if (onlineGameId === '__pending__') return;
+
+    // The creation effect's cleanup may have set this 'true' — reset so
+    // our retry loop can actually connect.
+    onlineChallengeAbortedRef.current = false;
+
+    let retryTimer: any;
+    let currentAbort: AbortController | null = null;
+    setOnlineWaiting(true);
+
     const onGameFull = (data: LichessGameFull) => {
-      if (data.state.moves) {
-        const g = new GameState(data.initialFen);
-        const moveList = data.state.moves.split(' ');
-        for (const uci of moveList) {
-          try { g.moveUci(uci); } catch { break; }
+      console.info('Lichess gameFull received', data.id, data);
+      setOnlineWaiting(false);
+      setOnlineConnected(true);
+      try {
+        if (data.clock && data.state) {
+          const inc = data.clock.increment ?? 0;
+          const wtime = data.state.wtime ?? 0;
+          const btime = data.state.btime ?? 0;
+          const whiteSeconds = Math.round(wtime / 1000);
+          const blackSeconds = Math.round(btime / 1000);
+          const activeSide = data.state.moves
+            ? data.state.moves.split(' ').filter(Boolean).length % 2 === 0 ? 'w' : 'b'
+            : 'w';
+          clock.reset({ initialSeconds: Math.max(whiteSeconds, blackSeconds), incrementSeconds: inc / 1000 });
+          clock.setTimes(whiteSeconds, blackSeconds);
+          setClockEnabled(true);
+          // Start clock only if game has started (moves made or status 'started')
+          if (data.state.moves || data.state.status === 'started') {
+            clock.switchTo(activeSide);
+          }
         }
-        setFen(g.fen());
-        setFullHistory(g.history());
-        setViewPly(g.history().length);
+
+        // Determine player color synchronously via refs and set orientation (player's side at bottom)
+        const myName = lichessUsernameRef.current;
+        const oppName = onlineOpponentNameRef.current;
+        if (oppName && data.white.name === oppName) {
+          setOnlinePlayerColor('b');
+          setOrientation('b');
+        } else if (oppName && data.black.name === oppName) {
+          setOnlinePlayerColor('w');
+          setOrientation('w');
+        } else if (myName && data.white.name === myName) {
+          setOnlinePlayerColor('w');
+          setOrientation('w');
+        } else if (myName && data.black.name === myName) {
+          setOnlinePlayerColor('b');
+          setOrientation('b');
+        } else {
+          // Async fallback: try fetching username
+          getMyUsername().then((name) => {
+            if (name === data.white.name) { setOnlinePlayerColor('w'); setOrientation('w'); }
+            else if (name === data.black.name) { setOnlinePlayerColor('b'); setOrientation('b'); }
+          });
+        }
+
+        // Store player names for display
+        setOnlinePlayerNames({
+          white: data.white?.name ?? 'White',
+          whiteRating: data.white?.rating,
+          black: data.black?.name ?? 'Black',
+          blackRating: data.black?.rating,
+        });
+
+        if (data.state.moves) {
+          const g = new GameState(data.initialFen);
+          const moveList = data.state.moves.split(' ');
+          for (const uci of moveList) {
+            try { g.moveUci(uci); } catch { break; }
+          }
+          setFen(g.fen());
+          setFullHistory(g.history());
+          setViewPly(g.history().length);
+        }
+        setOnlineGameId(data.id);
+        onlineJoiningRef.current = false;
+      } catch (err) {
+        console.error('Error handling gameFull', err);
+        setOnlineGameId(data.id);
       }
-      setOnlineGameId(data.id);
     };
 
     const onGameState = (data: GameStateEvent) => {
       if (!data.moves) return;
+      if (onlineWaiting) setOnlineWaiting(false);
+      // Update clock from event data
+      if (data.wtime != null && data.btime != null) {
+        const wsec = Math.round(data.wtime / 1000);
+        const bsec = Math.round(data.btime / 1000);
+        clock.setTimes(wsec, bsec);
+        const activeSide = data.moves
+          ? data.moves.split(' ').filter(Boolean).length % 2 === 0 ? 'w' : 'b'
+          : 'w';
+        clock.switchTo(activeSide);
+      }
       const g = new GameState();
       const moveList = data.moves.split(' ');
       for (const uci of moveList) {
@@ -957,64 +1288,346 @@ const [historyOpen, setHistoryOpen] = useState(false);
       setFullHistory(g.history());
       setViewPly(g.history().length);
       if (data.winner) {
-        setGameEndReason({ kind: 'resign', side: data.winner === 'white' ? 'w' : 'b' });
+        setGameEndReason({ kind: 'checkmate', side: data.winner === 'white' ? 'w' : 'b' });
       } else if (data.status === 'draw' || data.status === 'stalemate') {
         setGameEndReason({ kind: 'draw' });
       }
     };
 
-    const onError = (err: Error) => {
-      console.error('Online game stream error:', err);
+    const tryConnect = () => {
+      if (onlineChallengeAbortedRef.current) return;
+
+      const abort = streamGameEvents(
+        onlineGameId,
+        (data) => {
+          onGameFull(data);
+        },
+        onGameState,
+        (err) => {
+          if (onlineChallengeAbortedRef.current) return;
+          if (err.message.includes('404')) {
+            // Game not started yet — retry
+            retryTimer = setTimeout(tryConnect, 2000);
+          } else {
+            console.error('Game stream error:', err);
+            setOnlineWaiting(false);
+            setOnlineGameId(null);
+          }
+        },
+      );
+      onlineStreamRef.current = abort;
     };
 
-    onlineAbortRef.current = streamGameEvents(onlineGameId, onGameFull, onGameState, onError);
+    tryConnect();
 
     return () => {
-      onlineAbortRef.current?.abort();
-      onlineAbortRef.current = null;
+      clearTimeout(retryTimer);
+      setOnlineConnected(false);
+      if (onlineStreamRef.current) {
+        onlineStreamRef.current.abort();
+        onlineStreamRef.current = null;
+      }
+      if (!onlineChallengeAbortedRef.current) {
+        setOnlineWaiting(false);
+      }
+    };
+  }, [onlineGameId, openChallengeIdRef.current]);
+
+  // -------- Event stream effect: detect gameStart for seek + direct challenges --------
+  useEffect(() => {
+    console.info('Event stream effect: onlineGameId =', onlineGameId, 'onlineJoiningRef =', onlineJoiningRef.current, 'onlineConnected =', onlineConnected);
+    
+    // Run event stream if:
+    // 1. onlineGameId is __pending__ (waiting for game to start)
+    // 2. We're joining a challenge via URL and game stream hasn't connected yet
+    if (onlineGameId !== '__pending__' && (!onlineJoiningRef.current || onlineConnected)) {
+      console.info('Event stream effect: Cleaning up (gameId is not __pending__ and not joining)');
+      if (onlineEventStreamRef.current) {
+        onlineEventStreamRef.current.abort();
+        onlineEventStreamRef.current = null;
+      }
+      return;
+    }
+
+    const token = getStoredToken();
+    console.info('Event stream effect: Got token?', !!token);
+    if (!token) {
+      console.error('Event stream effect: No token, aborting');
+      return;
+    }
+
+    console.info('Starting Lichess event stream');
+    const controller = streamEvents(
+      (info) => {
+        console.info('✅ App.tsx: Event stream callback fired! gameStart detected', info);
+        onlineSeekingRef.current = false;
+        setOnlineGameId(info.gameId);
+      },
+      (err) => {
+        if (err.message.includes('403')) {
+          console.warn('Event stream: 403 (token may lack challenge:read scope)');
+        } else {
+          console.error('Event stream error callback:', err);
+        }
+      },
+    );
+    onlineEventStreamRef.current = controller;
+
+    return () => {
+      console.info('Event stream effect cleanup: Aborting stream');
+      controller.abort();
+      onlineEventStreamRef.current = null;
+    };
+  }, [onlineGameId, onlineJoiningRef.current, onlineConnected]);
+
+  // -------- Polling fallback for seek (when event stream unavailable) --------
+  useEffect(() => {
+    console.info('Polling effect: onlineGameId =', onlineGameId);
+    if (onlineGameId !== '__pending__') {
+      console.info('Polling effect: Cleanup (gameId is not __pending__)');
+      return;
+    }
+
+    console.info('Polling effect: Starting polling loop');
+
+    const knownGameIds = new Set<string>();
+    const knownChallengeIds = new Set<string>();
+
+    const poll = async () => {
+      console.info('Polling: Poll tick started');
+      if (onlineGameId !== '__pending__') {
+        console.info('Polling: Stopping (gameId changed)');
+        return;
+      }
+      
+      try {
+        // First check for new games that have started
+        console.info('Polling: Calling fetchOnlineGames...');
+        const games = await fetchOnlineGames();
+        console.debug('Polling: fetchOnlineGames returned:', games.map(g => ({ id: g.id, status: g.status })));
+        const newGame = games.find(g => !knownGameIds.has(g.id));
+        if (newGame) {
+          console.info('✅ Polling fallback detected new online game:', newGame.id);
+          setOnlineGameId(newGame.id);
+          return;
+        }
+        games.forEach(g => knownGameIds.add(g.id));
+        
+        // Also check outgoing challenges in case someone joined an open challenge
+        // but the event stream hasn't detected gameStart yet
+        console.info('Polling: Calling fetchOutgoingChallenges...');
+        const challenges = await fetchOutgoingChallenges();
+        console.debug('Polling: fetchOutgoingChallenges returned:', challenges.map(c => ({ 
+          id: c.id, 
+          status: c.status,
+          speed: c.speed,
+          gameId: c.gameId,
+        })));
+        const outgoingChallenge = challenges.find(c => c.id === openChallengeIdRef.current);
+        if (outgoingChallenge) {
+          knownChallengeIds.add(outgoingChallenge.id);
+          console.info('Polling: Found open challenge:', {
+            id: outgoingChallenge.id,
+            status: outgoingChallenge.status,
+            gameId: outgoingChallenge.gameId,
+          });
+          
+          // If the challenge has a gameId field, use that
+          if (outgoingChallenge.gameId && outgoingChallenge.gameId !== outgoingChallenge.id) {
+            console.info('✅ Polling: Challenge has gameId, using that:', outgoingChallenge.gameId);
+            setOnlineGameId(outgoingChallenge.gameId);
+            return;
+          }
+          
+          // If challenge status changed to something other than 'created', it's been accepted
+          if (outgoingChallenge.status !== 'created') {
+            console.info('✅ Polling: Challenge accepted! Status changed to:', outgoingChallenge.status);
+            // Use the challenge ID as game ID (they're the same for open challenges)
+            setOnlineGameId(outgoingChallenge.id);
+            return;
+          }
+        }
+        
+        // Also check incoming challenges for accepted open challenges
+        console.info('Polling: Calling fetchIncomingChallenges...');
+        const incomingChallenges = await fetchIncomingChallenges();
+        console.debug('Polling: fetchIncomingChallenges returned:', incomingChallenges.map(c => ({
+          id: c.id,
+          status: c.status,
+          gameId: c.gameId,
+        })));
+        const incomingChallenge = incomingChallenges.find(c => c.id === openChallengeIdRef.current);
+        if (incomingChallenge) {
+          console.info('Polling: Found incoming challenge:', {
+            id: incomingChallenge.id,
+            status: incomingChallenge.status,
+            gameId: incomingChallenge.gameId,
+          });
+          
+          // If the challenge has a gameId field, use that
+          if (incomingChallenge.gameId && incomingChallenge.gameId !== incomingChallenge.id) {
+            console.info('✅ Polling: Incoming challenge has gameId, using that:', incomingChallenge.gameId);
+            setOnlineGameId(incomingChallenge.gameId);
+            return;
+          }
+          
+          // If challenge status changed to something other than 'created', it's been accepted
+          if (incomingChallenge.status !== 'created') {
+            console.info('✅ Polling: Incoming challenge accepted! Status changed to:', incomingChallenge.status);
+            // Use the challenge ID as game ID (they're the same for open challenges)
+            setOnlineGameId(incomingChallenge.id);
+            return;
+          }
+        }
+        
+        // Also try fetching the specific challenge to check if it has a gameId
+        // Works for both join and create flows
+        if (openChallengeIdRef.current) {
+          console.info('Polling: Fetching specific challenge for gameId:', openChallengeIdRef.current);
+          const challenge = await fetchChallenge(openChallengeIdRef.current);
+          if (challenge) {
+            console.info('Polling: Challenge data:', {
+              id: challenge.id,
+              status: challenge.status,
+              gameId: challenge.gameId,
+            });
+            
+            // If the challenge has a gameId field, use that
+            if (challenge.gameId && challenge.gameId !== challenge.id) {
+              console.info('✅ Polling: Challenge has gameId, using that:', challenge.gameId);
+              setOnlineGameId(challenge.gameId);
+              return;
+            }
+            
+            // If challenge status changed to something other than 'created', it's been accepted
+            if (challenge.status !== 'created') {
+              console.info('✅ Polling: Challenge accepted! Status changed to:', challenge.status);
+              setOnlineGameId(challenge.id);
+              return;
+            }
+          }
+        }
+        
+        console.info('Polling: No changes, scheduling next poll in 1s');
+      } catch (err) {
+        console.error('Polling: Error during poll:', err);
+      }
+      
+      onlinePollTimerRef.current = setTimeout(poll, 1000);
+    };
+
+    console.info('Polling: Scheduling first poll in 1s');
+    onlinePollTimerRef.current = setTimeout(poll, 1000);
+
+    return () => {
+      console.info('Polling: Cleanup');
+      if (onlinePollTimerRef.current) {
+        clearTimeout(onlinePollTimerRef.current);
+        onlinePollTimerRef.current = null;
+      }
     };
   }, [onlineGameId]);
 
-  // Effect to create challenge when pending
+  // -------- Effect to create challenge / seek when online game starts --------
+  // Triggered by setting onlineGameId = '__pending__' in onStartNewGame.
   useEffect(() => {
     if (onlineGameId !== '__pending__') return;
 
     const token = getStoredToken();
     if (!token) return;
 
+    onlineChallengeAbortedRef.current = false;
+
     (async () => {
       const tc = onlineTimeConfigRef.current;
       const clockLimit = tc.limit > 0 ? tc.limit : undefined;
       const clockIncrement = tc.increment > 0 ? tc.increment : undefined;
+      const isRated = onlineRatedRef.current;
 
       if (onlineOpponentName) {
+        // Direct challenge to a named opponent
         const result = await createChallenge(onlineOpponentName, {
-          rated: false,
+          rated: isRated,
           clockLimit: clockLimit ? Math.round(clockLimit) : undefined,
           clockIncrement: clockIncrement || undefined,
           color: 'random',
         });
-        if (result) {
-          setOnlineGameId(result.id);
-        } else {
-          console.error('Failed to create challenge');
-          setOnlineGameId(null);
+
+        if (onlineChallengeAbortedRef.current || !result) {
+          if (!result) {
+            console.error('Failed to create challenge');
+            setOnlineGameId(null);
+          }
+          return;
         }
+
+        const lichessUrl = `https://lichess.org/${result.id}`;
+        console.info('Created challenge on Lichess:', lichessUrl, result);
+        setOnlineGameId(result.id);
+      } else if (onlineJoiningRef.current) {
+        // Joining an existing challenge via URL — don't create a new one.
+        // The event stream / polling will detect gameStart and update
+        // onlineGameId to the actual game ID.
+        console.info('Joining existing challenge, skipping creation');
+        onlineJoiningRef.current = false;
       } else {
-        const result = await createAiChallenge(1, {
+        // Open challenge — wait for someone to join via the share URL.
+        // Keep onlineGameId as __pending__ so the event stream keeps running
+        // and can detect gameStart (which provides the actual game ID).
+        // The polling fallback also watches for new games via fetchOnlineGames().
+        const result = await createOpenChallenge({
+          rated: isRated,
           clockLimit: clockLimit ? Math.round(clockLimit) : undefined,
           clockIncrement: clockIncrement || undefined,
           color: 'random',
         });
-        if (result) {
-          setOnlineGameId(result.id);
-        } else {
-          console.error('Failed to create AI challenge');
-          setOnlineGameId(null);
+
+        if (onlineChallengeAbortedRef.current || !result) {
+          if (!result) {
+            console.error('Failed to create open challenge');
+            setOnlineGameId(null);
+          }
+          return;
         }
+
+        const shareUrl = result.url || `https://lichess.org/${result.id}`;
+        console.info('Open challenge created — share link:', shareUrl);
+        openChallengeIdRef.current = result.id;
+        setOnlineGameId('__pending__');
+        setOnlineWaiting(true);
       }
     })();
+
+    return () => { onlineChallengeAbortedRef.current = true; };
   }, [onlineGameId, onlineOpponentName]);
+
+  // -------- Fetch Lichess username when signed in --------
+  useEffect(() => {
+    const token = getStoredToken();
+    if (token) {
+      getMyUsername().then((name) => setLichessUsername(name));
+    } else {
+      setLichessUsername(null);
+    }
+  }, [sidebarOpen]); // re-fetch when menu opens
+
+  // Handle OAuth callback (code exchange) on mount
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('code') && params.has('state')) {
+      (async () => {
+        const token = await handleAuthCallback();
+        if (token) {
+          const profile = await fetchLichessProfile(token);
+          if (profile?.username) {
+            setLichessUsername(profile.username);
+          }
+          // Clean URL parameters
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+      })();
+    }
+  }, []);
 
   // -------- Game import --------
   // Handle import from Lichess, PGN, or FEN.
@@ -1053,8 +1666,30 @@ const [historyOpen, setHistoryOpen] = useState(false);
     setCaptureTargets(new Set());
     setAnimatingMove(null);
     setPendingPromotion(null);
-    setGameEndReason(null);
+    // Derive gameEndReason from the PGN Result tag so the review tab
+    // and other game-end UI work for imported games.  isReviewMode
+    // is gated on `isGameEnded` (line below), which checks
+    // `gameEndReason || snapshot.isGameOver`.  For an imported game
+    // the chess.js snapshot reports the position as "over" only when
+    // it ends in checkmate/stalemate — for resignations or time
+    // forfeits the position is just the last played FEN, which is
+    // NOT isGameOver.  So we synthesize a gameEndReason from the
+    // Result tag ("1-0" / "0-1" → checkmate for the winning side,
+    // "1/2-1/2" → draw, "*" → leave it null).
+    const pgnResult = imported.headers?.Result;
+    if (pgnResult === '1-0') {
+      setGameEndReason({ kind: 'checkmate', side: 'w' });
+    } else if (pgnResult === '0-1') {
+      setGameEndReason({ kind: 'checkmate', side: 'b' });
+    } else if (pgnResult === '1/2-1/2') {
+      setGameEndReason({ kind: 'draw' });
+    } else {
+      setGameEndReason(null);
+    }
     setDrawOffer(null);
+    // Cancel any existing review pass so a new one starts fresh.
+    cancelReviewRef.current();
+    setReviewGeneration((g) => g + 1);
     setReviewing(true);
     setArrows([]);
     setSquareHighlights(new Map());
@@ -1082,7 +1717,15 @@ const [historyOpen, setHistoryOpen] = useState(false);
   // -------- History navigation (pure navigation, never deletes) --------
   const jumpToPly = (ply: number) => {
     if (animatingMove) return;
-    if (ply < 0) {
+    // Clamp to valid range so out-of-bounds navigation (e.g. pressing
+    // → past the end of the game, or ← before the start) is a no-op
+    // rather than replaying the first/last move's sound.
+    const clamped = Math.max(0, Math.min(ply, fullHistory.length));
+    // No-op if we're already at the target ply — this prevents the
+    // "sound plays after game ends when pressing arrow keys" bug
+    // (and the symmetric one at the start of the game).
+    if (clamped === viewPly) return;
+    if (clamped === 0) {
       game.reset();
       setFen(INITIAL_FEN);
       setViewPly(0);
@@ -1091,23 +1734,33 @@ const [historyOpen, setHistoryOpen] = useState(false);
       return;
     }
     game.reset();
-    for (let i = 0; i < ply && i < fullHistory.length; i++) {
+    for (let i = 0; i < clamped && i < fullHistory.length; i++) {
       game.moveSan(fullHistory[i]);
     }
     setFen(game.fen());
-    setViewPly(ply);
-    if (ply > 0) {
+    setViewPly(clamped);
+    if (clamped > 0) {
       const moves = game.historyVerbose();
       const m = moves[moves.length - 1];
       setLastMove(m ? { from: m.from as Square, to: m.to as Square } : null);
       // Play the move's sound effect so the user hears the moves
-      // as they scrub through the game in review / analysis.
+      // as they scrub through the game in review / analysis.  Only
+      // emit a sound if the move actually produced a position change
+      // (m exists) — otherwise stay silent.
       if (m) {
         const isCastle =
           (m.flags as string).includes('k') || (m.flags as string).includes('q');
         if (isCastle) emit({ type: 'castle', move: m });
         else if (m.captured) emit({ type: 'capture', move: m });
         else emit({ type: 'move', move: m });
+        // Also play check / checkmate if the position after this
+        // move is in check.  We don't replay the side result
+        // (victory/defeat) on navigation — only on the live move
+        // that actually ended the game.
+        if (game.inCheck()) {
+          if (game.isCheckmate()) emit({ type: 'checkmate' });
+          else emit({ type: 'check' });
+        }
       }
     } else {
       setLastMove(null);
@@ -1147,6 +1800,40 @@ const [historyOpen, setHistoryOpen] = useState(false);
     }
   }, [isGameEnded]);
 
+  // Update series score when a game ends (checkmate / resignation / draw).
+  useEffect(() => {
+    if (!gameEndReason) return;
+    if (settings.gameMode !== 'computer' && settings.gameMode !== 'online' && settings.gameMode !== 'local') return;
+    let winner: 'w' | 'b' | null = null;
+    if (gameEndReason.kind === 'checkmate') winner = gameEndReason.side;
+    else if (gameEndReason.kind === 'resign') winner = gameEndReason.side === 'w' ? 'b' : 'w';
+    setSeriesScore((prev) => {
+      if (winner === 'w') return { ...prev, white: prev.white + 1 };
+      if (winner === 'b') return { ...prev, black: prev.black + 1 };
+      return { ...prev, draws: prev.draws + 1 };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gameEndReason]);
+
+  // Show the game-result dialog when a computer/online game ends.
+  // We key on gameEndReason (not showGameResult) so that dismissing
+  // the dialog — which flips showGameResult to false — doesn't
+  // immediately re-open it on the next render.  A new game-end
+  // event produces a new gameEndReason object, which re-triggers
+  // the effect and re-shows the dialog.
+  useEffect(() => {
+    if (!isGameEnded) {
+      shownGameResultFor.current = null;
+      return;
+    }
+    if (settings.gameMode !== 'computer' && settings.gameMode !== 'online') return;
+    if (!gameEndReason) return;
+    const key = JSON.stringify(gameEndReason);
+    if (shownGameResultFor.current === key) return;
+    shownGameResultFor.current = key;
+    setShowGameResult(true);
+  }, [isGameEnded, settings.gameMode, gameEndReason]);
+
   // Pause the clock whenever we're in review mode (chess.com-style:
   // review freezes the clock so the user can analyze without
   // pressure). We use a ref to `clock` so this doesn't re-run on
@@ -1180,36 +1867,6 @@ const [historyOpen, setHistoryOpen] = useState(false);
     let heldKey: string | null = null;
     let repeatTimer: number | null = null;
     let firstRepeatTimer: number | null = null;
-    let hasRepeated = false;
-
-    // Build a LegalMove from a SAN string by looking it up in the
-    // current chess.js game history.  Used to emit accurate sound
-    // effects (capture / castle / check) during navigation.
-    const buildNavMove = (san: string, color: 'w' | 'b'): import('./chess/GameState').LegalMove => {
-      const g = gameRef.current;
-      const verbose = g.chess.history({ verbose: true }) as Array<{
-        from: string; to: string; piece: string;
-        flags: string; san: string; color: 'w' | 'b';
-        isCapture?: boolean; isCastle?: boolean; isEnPassant?: boolean; isPromotion?: boolean;
-      }>;
-      const last = verbose[verbose.length - 1];
-      if (!last || last.san !== san) {
-        // Fallback: emit a generic move so the user still hears a click.
-        return {
-          from: 'a1', to: 'a1', flags: '', piece: 'p',
-          san: '', color, isCapture: false, isCastle: false,
-          isEnPassant: false, isPromotion: false,
-        };
-      }
-      return {
-        from: last.from as Square, to: last.to as Square, piece: last.piece as 'p' | 'n' | 'b' | 'r' | 'q' | 'k',
-        flags: last.flags, san: last.san, color: last.color,
-        isCapture: !!last.isCapture,
-        isCastle: last.flags.includes('k') || last.flags.includes('q'),
-        isEnPassant: !!last.isEnPassant,
-        isPromotion: !!last.isPromotion,
-      };
-    };
 
     const cancelRepeat = () => {
       if (repeatTimer !== null) {
@@ -1221,55 +1878,22 @@ const [historyOpen, setHistoryOpen] = useState(false);
         firstRepeatTimer = null;
       }
       heldKey = null;
-      hasRepeated = false;
     };
 
     const step = (key: string) => {
       const n = navRef.current;
       if (key === 'ArrowLeft' || key === 'ArrowDown') {
-        // Going back: play the sound of the move we're leaving behind
-        // (the one at the new viewPly, i.e. the last move we just
-        // un-replayed).
-        const g = gameRef.current;
-        g.reset();
-        const h = fullHistoryRef.current;
-        const targetPly = Math.max(0, viewPlyRef.current - 1);
-        for (let i = 0; i < targetPly && i < h.length; i++) g.moveSan(h[i]);
-        const san = h[targetPly];
-        const nextColor = (targetPly % 2 === 0 ? 'w' : 'b') as 'w' | 'b';
-        if (san) {
-          const m = buildNavMove(san, nextColor);
-          const isCastle = m.isCastle;
-          if (isCastle) n.emit({ type: 'castle', move: m });
-          else if (m.isCapture) n.emit({ type: 'capture', move: m });
-          else n.emit({ type: 'move', move: m });
-          // Check for check / checkmate after the move.
-          if (g.inCheck()) {
-            if (g.isCheckmate()) n.emit({ type: 'checkmate' });
-            else n.emit({ type: 'check' });
-          }
-        }
+        // Going back: jumpToPly handles the move sound (it plays
+        // the sound of the move at the target ply only if the ply
+        // actually changes — so pressing ← at the start of the
+        // game is silent).  We no longer emit sounds here because
+        // that caused a doubled sound (one from here, one from
+        // jumpToPly) and also played sounds at the start/end
+        // boundaries when the position didn't actually change.
         n.onJumpBack();
       } else if (key === 'ArrowRight' || key === 'ArrowUp') {
-        // Going forward: play the sound of the move we're entering
-        // (the one at the new viewPly).
+        // Going forward: same as above — jumpToPly owns the sound.
         n.onJumpForward();
-        const g = gameRef.current;
-        const h = fullHistoryRef.current;
-        const newPly = Math.min(h.length, viewPlyRef.current);
-        const san = h[newPly - 1];
-        const nextColor = (newPly % 2 === 0 ? 'w' : 'b') as 'w' | 'b';
-        if (san) {
-          const m = buildNavMove(san, nextColor);
-          const isCastle = m.isCastle;
-          if (isCastle) n.emit({ type: 'castle', move: m });
-          else if (m.isCapture) n.emit({ type: 'capture', move: m });
-          else n.emit({ type: 'move', move: m });
-          if (g.inCheck()) {
-            if (g.isCheckmate()) n.emit({ type: 'checkmate' });
-            else n.emit({ type: 'check' });
-          }
-        }
       }
     };
 
@@ -1316,7 +1940,6 @@ const [historyOpen, setHistoryOpen] = useState(false);
         // After 1 second of holding, start auto-repeating.
         firstRepeatTimer = window.setTimeout(() => {
           if (heldKey !== e.key) return;
-          hasRepeated = true;
           scheduleRepeat();
         }, 1000);
       }
@@ -1432,6 +2055,72 @@ const [historyOpen, setHistoryOpen] = useState(false);
     setCommittedSettings({ ...settings, gameMode: 'analysis' });
     clock.switchTo(null);
   };
+  // Enter analysis mode and close the game-result dialog.
+  const onAnalyseFromResult = () => {
+    setShowGameResult(false);
+    onEnterAnalysis();
+  };
+  // Close the game-result dialog → auto-enters analysis mode.
+  const onCloseGameResult = () => {
+    setShowGameResult(false);
+    onEnterAnalysis();
+  };
+  // Rematch: start a new game with the same config.
+  const onRematch = () => {
+    setShowGameResult(false);
+    if (lastGameConfigRef.current) {
+      onStartNewGame(lastGameConfigRef.current, true);
+    }
+  };
+  // Cancel a pending online-challenge (waiting for opponent).
+  const onCancelChallenge = useCallback(() => {
+    onlineChallengeAbortedRef.current = true;
+    setOnlineConnected(false);
+    onlineSeekingRef.current = false;
+    if (onlineStreamRef.current) {
+      onlineStreamRef.current.abort();
+      onlineStreamRef.current = null;
+    }
+    if (onlineEventStreamRef.current) {
+      onlineEventStreamRef.current.abort();
+      onlineEventStreamRef.current = null;
+    }
+    if (onlinePollTimerRef.current) {
+      clearTimeout(onlinePollTimerRef.current);
+      onlinePollTimerRef.current = null;
+    }
+    if (openChallengeIdRef.current) {
+      cancelChallenge(openChallengeIdRef.current);
+      openChallengeIdRef.current = null;
+    }
+    setOnlineGameId(null);
+    resetGame();
+    setNewGameOpen(true);
+  }, []);
+  const onNewOpponent = useCallback(() => {
+    onCancelChallenge();
+  }, [onCancelChallenge]);
+  // Review from the game-result dialog.
+  const onReviewFromResult = () => {
+    setShowGameResult(false);
+    onReview();
+  };
+  // Result text for the game-result dialog.
+  const gameResultText = (() => {
+    if (gameEndReason?.kind === 'draw') return 'Draw';
+    if (gameEndReason?.kind === 'checkmate') {
+      return gameEndReason.side === 'w' ? 'White wins by checkmate' : 'Black wins by checkmate';
+    }
+    if (gameEndReason?.kind === 'resign') {
+      return gameEndReason.side === 'w' ? 'Black wins by resignation' : 'White wins by resignation';
+    }
+    if (clockEnabled && clock.winner) {
+      return clock.winner === 'w' ? 'White wins on time' : 'Black wins on time';
+    }
+    return 'Game over';
+  })();
+  // Show the game-result dialog after a computer/online game ends.
+  const showGameResultNow = showGameResult && isGameEnded && (settings.gameMode === 'computer' || settings.gameMode === 'online');
   // Restore the user to the exact review position they were at when
   // they deviated.  This is the "Back to Review" button on the
   // auto-analysis banner that appears when the user makes a non-game
@@ -1465,6 +2154,12 @@ const [historyOpen, setHistoryOpen] = useState(false);
   // background engine so it never interrupts the live search.
   const isEngineThinking =
     settings.gameMode === 'analysis' || reviewing || isComputerPlaying;
+
+  // Only force the eval bar to 100% for checkmate when viewing the final
+  // position.  During review / ply-navigation the live engine's eval
+  // should be shown instead so the user sees how the position evolved.
+  const evalBarGameEndReason: GameEndReason =
+    viewPly === fullHistory.length ? gameEndReason : null;
 
   useEffect(() => {
     if (isEngineThinking) {
@@ -1593,11 +2288,6 @@ const [historyOpen, setHistoryOpen] = useState(false);
   const scoreCpWhite: number | null = engine.scoreCp;
   const scoreMateWhite: number | null = engine.scoreMate;
 
-  // Best line PV — always the live engine's current best line.
-  // Per-ply best lines (for the move list) still come from the
-  // background engine via moveClassifications.linesByPly.
-  const bestLinePv: string[] | null = engine.bestLine?.pv ?? null;
-
   const bestLineDepth: number | null = engine.bestLine?.depth ?? null;
 
   const engineStatusText = (() => {
@@ -1656,19 +2346,38 @@ const [historyOpen, setHistoryOpen] = useState(false);
         </div>
         <div className="cc-topbar-center" />
         <div className="cc-topbar-right">
-          {!isLivePlay && (
+          {/* Toolbar actions: visible when NOT actively playing a game.
+              "Actively playing" = live mode + game in progress + not
+              yet ended.  When the persisted mode is 'computer' but the
+              board is empty (fullHistory.length === 0), the human
+              hasn't started a new game yet — show the buttons. */}
+          {(!isLivePlay || isGameEnded || fullHistory.length === 0) && (
             <button className="cc-topbar-btn" onClick={() => setNewGameOpen(true)}>New Game</button>
           )}
-          {!isLivePlay && (
+          {(!isLivePlay || isGameEnded || fullHistory.length === 0) && (
             <button className="cc-topbar-btn" onClick={() => setExportOpen(true)} title="Export game as PGN or FEN">
               Export
             </button>
           )}
-          {!isLivePlay && (
+          {(!isLivePlay || isGameEnded || fullHistory.length === 0) && (
             <button className="cc-topbar-btn" onClick={() => setLichessOpen(true)} title="Import a game from Lichess, PGN, or FEN">
               <span className="icon-font-chess lichess" aria-hidden="true">🦊</span> Import
             </button>
           )}
+          {getStoredToken() ? (
+            <span className="cc-topbar-account">
+              <span className="cc-topbar-username">{lichessUsername ?? 'Lichess'}</span>
+              <button className="cc-topbar-btn cc-topbar-logout" onClick={() => { clearAuth(); setLichessUsername(null); }} title="Log out">Log out</button>
+            </span>
+          ) : (
+            <button className="cc-topbar-btn cc-topbar-login" onClick={() => loginWithLichess()}>Sign in</button>
+          )}
+          <button className="cc-topbar-btn" onClick={() => setSettingsOpen(true)} title="Settings">
+            ⚙ Settings
+          </button>
+          <button className="cc-icon-btn" onClick={() => window.location.reload()} title="Home (reload page)">
+            🏠
+          </button>
           <button className="cc-icon-btn" onClick={() => setBoardFullscreen((v) => !v)} title={boardFullscreen ? 'Exit fullscreen' : 'Expand board'}>
             {boardFullscreen ? '⤡' : '⤢'}
           </button>
@@ -1699,45 +2408,12 @@ const [historyOpen, setHistoryOpen] = useState(false);
             </div>
           )}
 
-          {/* === Mobile-only moves strip (top of page on mobile) ===
-              Scrolls horizontally; each move jumps to that ply; the
-              currently-viewed move is highlighted.  Hidden on desktop
-              via CSS. */}
-          {fullHistory.length > 0 && (
-            <div className="cc-mobile-moves-strip">
-              {Array.from({ length: Math.ceil(fullHistory.length / 2) }, (_, i) => {
-                const whiteIdx = i * 2;
-                const blackIdx = i * 2 + 1;
-                return (
-                  <span key={i} className="cc-mobile-move-pair">
-                    <span className="cc-mobile-move-num">{i + 1}.</span>
-                    {fullHistory[whiteIdx] && (
-                      <button
-                        type="button"
-                        className={`cc-mobile-move${viewPly === whiteIdx + 1 ? ' active' : ''}`}
-                        onClick={() => onJumpTo(whiteIdx + 1)}
-                      >
-                        {fullHistory[whiteIdx]}
-                      </button>
-                    )}
-                    {fullHistory[blackIdx] && (
-                      <button
-                        type="button"
-                        className={`cc-mobile-move${viewPly === blackIdx + 1 ? ' active' : ''}`}
-                        onClick={() => onJumpTo(blackIdx + 1)}
-                      >
-                        {fullHistory[blackIdx]}
-                      </button>
-                    )}
-                  </span>
-                );
-              })}
-            </div>
-          )}
-
-          {/* === Board column: top player + board + bottom player === */}
-          <div className="cc-board-column">
-            {/* Game title — centered with the board */}
+          {/* === Board column: game title + board container (everything
+                 that should match the board's width lives inside the
+                 container). === */}
+          <div className="cc-board-column" ref={boardColumnRef}>
+            {/* Game title — centered with the board, sits above the
+                container so it doesn't affect the board's width. */}
             <div className="cc-game-title">
               {lichessHeaders?.White && lichessHeaders?.Black ? (
                 <span className="cc-game-players">
@@ -1751,173 +2427,270 @@ const [historyOpen, setHistoryOpen] = useState(false);
                     <span className="cc-game-rating"> ({lichessHeaders.blackRating})</span>
                   )}
                   {lichessHeaders.Result && (
-                    <span className="cc-game-result"> · {lichessHeaders.Result}</span>
+                    <span className="cc-game-result"> {lichessHeaders.Result}</span>
                   )}
                 </span>
               ) : (
                 <span className="cc-game-players">
-                  {topSide === 'w' ? 'White' : 'Black'} vs {bottomSide === 'w' ? 'White' : 'Black'}
+                  {(seriesScore.white > 0 || seriesScore.black > 0 || seriesScore.draws > 0) && (
+                    <span className="cc-series-score">
+                      {seriesScore.white}{'\u2013'}{seriesScore.black}{seriesScore.draws > 0 ? `\u2013${seriesScore.draws}` : ''}
+                    </span>
+                  )}
                 </span>
-              )}
-              {(lichessHeaders?.Opening || moveClassifications.openingName) && (
-                <div className="cc-game-opening">
-                  {lichessHeaders?.Opening ?? moveClassifications.openingName}
-                </div>
-              )}
-            </div>
-            {/* Top player bar (clock, name, captures) */}
-            <div className="cc-player-strip top">
-              {clockEnabled && (
-                <ClockDisplay
-                  side={topSide}
-                  seconds={topSide === 'w' ? clock.whiteSeconds : clock.blackSeconds}
-                  active={clock.running === topSide}
-                  label={topSide === 'w' ? 'White' : 'Black'}
-                />
-              )}
-              <div
-                className={`cc-player-name cc-player-${topSide === 'w' ? 'white' : 'black'}`}
-              >
-                <span className="cc-player-username">
-                  {topSide === 'w'
-                    ? lichessHeaders?.White ?? 'White'
-                    : lichessHeaders?.Black ?? 'Black'}
-                </span>
-                <span className="cc-player-rating">
-                  {topSide === 'w'
-                    ? lichessHeaders?.whiteRating
-                      ? `(${lichessHeaders.whiteRating})`
-                      : ''
-                    : lichessHeaders?.blackRating
-                      ? `(${lichessHeaders.blackRating})`
-                      : ''}
-                </span>
-                <CapturedRow captures={captures} side={topSide} />
-              </div>
-            </div>
-
-            {/* Board + eval bar */}
-            <div className="cc-board-frame">
-              {showEvalBar && (settings.evalBarPosition === 'top' || settings.evalBarPosition === 'bottom') && (
-                <div className={`cc-eval-bar-wrap cc-eval-pos-${settings.evalBarPosition}`}>
-                  <EvalBar
-                    scoreCp={scoreCpWhite}
-                    scoreMate={scoreMateWhite}
-                    showText
-                    orientation="horizontal"
-                    position={settings.evalBarPosition}
-                    title={engine.bestLine ? `Depth ${engine.bestLine.depth}` : 'Eval'}
-                    status={engine.status}
-                    bestLine={engine.bestLine}
-                  />
-                </div>
-              )}
-              <div className={`cc-board-wrap ${showEvalBar ? `cc-eval-pos-${settings.evalBarPosition}` : ''}`}>
-                {showEvalBar && (settings.evalBarPosition === 'left' || settings.evalBarPosition === 'right') && (
-                  <div className={`cc-eval-bar-wrap cc-eval-pos-${settings.evalBarPosition}`}>
-                    <EvalBar
-                      scoreCp={scoreCpWhite}
-                      scoreMate={scoreMateWhite}
-                      showText
-                      orientation="vertical"
-                      position={settings.evalBarPosition}
-                      title={engine.bestLine ? `Depth ${engine.bestLine.depth}` : 'Eval'}
-                      status={engine.status}
-                      bestLine={engine.bestLine}
-                    />
-                  </div>
-                )}
-                <Board
-                  board={board}
-                  orientation={orientation}
-                  selectedSquare={selected}
-                  legalTargets={legalTargets}
-                  captureTargets={captureTargets}
-                  lastMove={lastMove}
-                  kingInCheck={kingInCheck}
-                  animatingMove={animatingMove}
-                  arrows={allArrows}
-                  squareHighlights={squareHighlights}
-                  arrowColor={arrowColor}
-                  preMoveHighlights={
-                    preMovesEnabled
-                      ? [
-                          ...preMoveQueue.map((m) => ({ from: m.from, to: m.to })),
-                          ...(pendingPreMoveFrom
-                            ? [{ from: pendingPreMoveFrom, to: pendingPreMoveFrom, pending: true }]
-                            : []),
-                        ]
-                      : null
-                  }
-                  moveTagsByTo={moveTagsByTo}
-                  onArrowDraw={onArrowDraw}
-                  onArrowEraseAt={onArrowEraseAt}
-                  onSquareRightClick={onSquareRightClick}
-                  onClearPreMoves={onClearPreMoves}
-                  hasPreMoves={preMoveQueue.length > 0 || pendingPreMoveFrom !== null}
-                  onSquareClick={handleSquareClick}
-                  onPieceDragStart={handlePieceDragStart}
-                  onDragOverSquare={() => {}}
-                  onDropOnSquare={handleDropOnSquare}
-                  onDragEnd={handleDragEnd}
-                  onAnimationDone={() => setAnimatingMove(null)}
-                  onNavigateBack={onJumpBack}
-                  onNavigateForward={onJumpForward}
-                />
-              </div>
-              {showEvalBar && settings.evalBarPosition === 'bottom' && (
-                <div className={`cc-eval-bar-wrap cc-eval-pos-${settings.evalBarPosition}`}>
-                  <EvalBar
-                    scoreCp={scoreCpWhite}
-                    scoreMate={scoreMateWhite}
-                    showText
-                    orientation="horizontal"
-                    position={settings.evalBarPosition}
-                    title={engine.bestLine ? `Depth ${engine.bestLine.depth}` : 'Eval'}
-                    status={engine.status}
-                    bestLine={engine.bestLine}
-                  />
-                </div>
               )}
             </div>
 
-            {/* Bottom player bar */}
-            <div className="cc-player-strip bottom">
-              <div
-                className={`cc-player-name cc-player-${bottomSide === 'w' ? 'white' : 'black'}`}
-              >
-                <span className="cc-player-username">
-                  {bottomSide === 'w'
-                    ? lichessHeaders?.White ?? 'White'
-                    : lichessHeaders?.Black ?? 'Black'}
-                </span>
-                <span className="cc-player-rating">
-                  {bottomSide === 'w'
-                    ? lichessHeaders?.whiteRating
-                      ? `(${lichessHeaders.whiteRating})`
-                      : ''
-                    : lichessHeaders?.blackRating
-                      ? `(${lichessHeaders.blackRating})`
-                      : ''}
-                </span>
-                <CapturedRow captures={captures} side={bottomSide} />
-              </div>
-              {clockEnabled && (
-                <ClockDisplay
-                  side={bottomSide}
-                  seconds={bottomSide === 'w' ? clock.whiteSeconds : clock.blackSeconds}
-                  active={clock.running === bottomSide}
-                  label={bottomSide === 'w' ? 'White' : 'Black'}
-                />
-              )}
-            </div>
-
-            {/* Status pill: turn / check / checkmate / draw */}
+            {/* Board container: wraps EVERYTHING that should match the
+                board's width — move strip, top player strip, eval bar
+                (if top/bottom), board frame, bottom controls, bottom
+                player strip, status pill.  Width is dynamically
+                calculated by the ResizeObserver above. */}
             <div
-              className={`cc-status-pill${snapshot.inCheck ? ' check' : ''}`}
-              data-status={statusText}
+              className="cc-board-container"
+              style={boardSize != null ? { width: `${boardSize}px` } : undefined}
             >
-              {statusText}
+              {/* === Move strip: SAN moves in a single scrollable row.
+                  Always visible (even when empty) so the column has a
+                  consistent height before any moves are made. === */}
+              <div className="cc-move-strip">
+                {fullHistory.length > 0 ? (
+                  Array.from({ length: Math.ceil(fullHistory.length / 2) }, (_, i) => {
+                    const whiteIdx = i * 2;
+                    const blackIdx = i * 2 + 1;
+                    return (
+                      <span key={i} className="cc-move-pair">
+                        <span className="cc-move-num">{i + 1}.</span>
+                        {fullHistory[whiteIdx] && (
+                          <button
+                            type="button"
+                            className={`cc-move-tag${viewPly === whiteIdx + 1 ? ' active' : ''}`}
+                            onClick={() => onJumpTo(whiteIdx + 1)}
+                          >
+                            {fullHistory[whiteIdx]}
+                          </button>
+                        )}
+                        {fullHistory[blackIdx] && (
+                          <button
+                            type="button"
+                            className={`cc-move-tag${viewPly === blackIdx + 1 ? ' active' : ''}`}
+                            onClick={() => onJumpTo(blackIdx + 1)}
+                          >
+                            {fullHistory[blackIdx]}
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })
+                ) : (
+                  <span className="cc-move-empty">No moves yet</span>
+                )}
+              </div>
+
+              {/* Top player bar (clock, name, captures) */}
+              <div className="cc-player-strip top">
+                {clockEnabled && (
+                  <ClockDisplay
+                    side={topSide}
+                    seconds={topSide === 'w' ? clock.whiteSeconds : clock.blackSeconds}
+                    active={clock.running === topSide}
+                    label={topSide === 'w' ? (onlinePlayerNames?.white ?? 'White') : (onlinePlayerNames?.black ?? 'Black')}
+                  />
+                )}
+                <div
+                  className={`cc-player-name cc-player-${topSide === 'w' ? 'white' : 'black'}`}
+                >
+                  <span className="cc-player-username">
+                    {onlinePlayerNames
+                      ? (topSide === 'w' ? onlinePlayerNames.white : onlinePlayerNames.black)
+                      : topSide === 'w'
+                        ? lichessHeaders?.White ?? 'White'
+                        : lichessHeaders?.Black ?? 'Black'}
+                  </span>
+                  <span className="cc-player-rating">
+                    {onlinePlayerNames
+                      ? (topSide === 'w'
+                        ? onlinePlayerNames.whiteRating != null ? `(${onlinePlayerNames.whiteRating})` : ''
+                        : onlinePlayerNames.blackRating != null ? `(${onlinePlayerNames.blackRating})` : '')
+                      : topSide === 'w'
+                        ? lichessHeaders?.whiteRating
+                          ? `(${lichessHeaders.whiteRating})`
+                          : ''
+                        : lichessHeaders?.blackRating
+                          ? `(${lichessHeaders.blackRating})`
+                          : ''}
+                  </span>
+                  <CapturedRow captures={captures} side={topSide} />
+                </div>
+              </div>
+
+              {/* Eval bar at top (if configured) */}
+              {showEvalBar && settings.evalBarPosition === 'top' && (
+                <div className="cc-eval-bar-external cc-eval-pos-top">
+                  <EvalBar
+                    scoreCp={scoreCpWhite}
+                    scoreMate={scoreMateWhite}
+                    showText
+                    orientation="horizontal"
+                    position="top"
+                    title={engine.bestLine ? `Depth ${engine.bestLine.depth}` : 'Eval'}
+                    status={engine.status}
+                    bestLine={engine.bestLine}
+                    gameEndReason={evalBarGameEndReason}
+                  />
+                </div>
+              )}
+
+              {/* Board frame: a perfect square (aspect-ratio 1) with
+                  even padding on all sides. */}
+              <div className="cc-board-frame">
+                <div className={`cc-board-wrap ${showEvalBar ? `cc-eval-pos-${settings.evalBarPosition}` : ''}`}>
+                  {showEvalBar && (settings.evalBarPosition === 'left' || settings.evalBarPosition === 'right') && (
+                    <div className={`cc-eval-bar-wrap cc-eval-pos-${settings.evalBarPosition}`}>
+                      <EvalBar
+                        scoreCp={scoreCpWhite}
+                        scoreMate={scoreMateWhite}
+                        showText
+                        orientation="vertical"
+                        position={settings.evalBarPosition}
+                        title={engine.bestLine ? `Depth ${engine.bestLine.depth}` : 'Eval'}
+                        status={engine.status}
+                        bestLine={engine.bestLine}
+                        gameEndReason={evalBarGameEndReason}
+                      />
+                    </div>
+                  )}
+                  <Board
+                    board={board}
+                    orientation={orientation}
+                    selectedSquare={selected}
+                    legalTargets={legalTargets}
+                    captureTargets={captureTargets}
+                    lastMove={lastMove}
+                    kingInCheck={kingInCheck}
+                    animatingMove={animatingMove}
+                    arrows={allArrows}
+                    squareHighlights={squareHighlights}
+                    arrowColor={arrowColor}
+                    preMoveHighlights={
+                      preMovesEnabled
+                        ? [
+                            ...preMoveQueue.map((m) => ({ from: m.from, to: m.to })),
+                            ...(pendingPreMoveFrom
+                              ? [{ from: pendingPreMoveFrom, to: pendingPreMoveFrom, pending: true }]
+                              : []),
+                          ]
+                        : null
+                    }
+                    moveTagsByTo={moveTagsByTo}
+                    onArrowDraw={onArrowDraw}
+                    onArrowEraseAt={onArrowEraseAt}
+                    onSquareRightClick={onSquareRightClick}
+                    onClearPreMoves={onClearPreMoves}
+                    hasPreMoves={preMoveQueue.length > 0 || pendingPreMoveFrom !== null}
+                    onSquareClick={handleSquareClick}
+                    onPieceDragStart={handlePieceDragStart}
+                    onDragOverSquare={() => {}}
+                    onDropOnSquare={handleDropOnSquare}
+                    onDragEnd={handleDragEnd}
+                    onAnimationDone={() => setAnimatingMove(null)}
+                    onNavigateBack={onJumpBack}
+                    onNavigateForward={onJumpForward}
+                  />
+                </div>
+              </div>
+
+              {/* Eval bar at bottom (if configured) */}
+              {showEvalBar && settings.evalBarPosition === 'bottom' && (
+                <div className="cc-eval-bar-external cc-eval-pos-bottom">
+                  <EvalBar
+                    scoreCp={scoreCpWhite}
+                    scoreMate={scoreMateWhite}
+                    showText
+                    orientation="horizontal"
+                    position="bottom"
+                    title={engine.bestLine ? `Depth ${engine.bestLine.depth}` : 'Eval'}
+                    status={engine.status}
+                    bestLine={engine.bestLine}
+                    gameEndReason={evalBarGameEndReason}
+                  />
+                </div>
+              )}
+
+              {/* === Bottom controls: arrow colors, nav, flip, draw/resign === */}
+              <div className="cc-board-controls">
+                <div className="cc-bc-arrows">
+                  {(['purple', 'blue', 'green', 'yellow', 'red', 'black', 'white'] as const).map((c) => (
+                    <button key={c} type="button" className={`cc-arrow-swatch cc-arrow-${c}${arrowColor === c ? ' selected' : ''}`} aria-label={`${c} arrow`} title={`${c[0].toUpperCase()}${c.slice(1)} arrow`} onClick={() => { setArrowColor(c); setCustomColor('#769b3f'); }} />
+                  ))}
+                  <input type="color" className="cc-color-picker" value={customColor} onChange={(e) => { setArrowColor(e.target.value); setCustomColor(e.target.value); }} title="Pick custom color" />
+                  <button type="button" className="cc-bc-clear" onClick={onClearArrows} disabled={arrows.length === 0} title="Clear all arrows (Esc)">Clear</button>
+                </div>
+                <div className="cc-bc-nav">
+                  <button type="button" className="cc-bc-btn" onClick={onJumpBack} disabled={viewPly <= 0} title="Previous move (←)">‹</button>
+                  <button type="button" className="cc-bc-btn" onClick={onJumpForward} disabled={viewPly >= fullHistory.length} title="Next move (→)">›</button>
+                  <button type="button" className="cc-bc-btn" onClick={onFlip} title="Flip board">⇅</button>
+                </div>
+                <div className="cc-bc-live">
+                  {isLivePlay && !isGameEnded && canResign && (
+                    <button type="button" className="cc-bc-btn" onClick={onResign} title="Resign">⚑</button>
+                  )}
+                  {isLivePlay && !isGameEnded && canOfferDraw && (
+                    <button type="button" className="cc-bc-btn" onClick={onOfferDraw} title="Offer draw">½</button>
+                  )}
+                  {isGameEnded && !isReviewMode && settings.gameMode !== 'analysis' && (
+                    <>
+                      <button type="button" className="cc-bc-btn primary" onClick={onReview}>Review</button>
+                      <button type="button" className="cc-bc-btn" onClick={onEnterAnalysis}>Analyze</button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Bottom player bar */}
+              <div className="cc-player-strip bottom">
+                <div
+                  className={`cc-player-name cc-player-${bottomSide === 'w' ? 'white' : 'black'}`}
+                >
+                  <span className="cc-player-username">
+                    {onlinePlayerNames
+                      ? (bottomSide === 'w' ? onlinePlayerNames.white : onlinePlayerNames.black)
+                      : bottomSide === 'w'
+                        ? lichessHeaders?.White ?? 'White'
+                        : lichessHeaders?.Black ?? 'Black'}
+                  </span>
+                  <span className="cc-player-rating">
+                    {onlinePlayerNames
+                      ? (bottomSide === 'w'
+                        ? onlinePlayerNames.whiteRating != null ? `(${onlinePlayerNames.whiteRating})` : ''
+                        : onlinePlayerNames.blackRating != null ? `(${onlinePlayerNames.blackRating})` : '')
+                      : bottomSide === 'w'
+                        ? lichessHeaders?.whiteRating
+                          ? `(${lichessHeaders.whiteRating})`
+                          : ''
+                        : lichessHeaders?.blackRating
+                        ? `(${lichessHeaders.blackRating})`
+                        : ''}
+                  </span>
+                  <CapturedRow captures={captures} side={bottomSide} />
+                </div>
+                {clockEnabled && (
+                  <ClockDisplay
+                    side={bottomSide}
+                    seconds={bottomSide === 'w' ? clock.whiteSeconds : clock.blackSeconds}
+                    active={clock.running === bottomSide}
+                    label={bottomSide === 'w' ? 'White' : 'Black'}
+                  />
+                )}
+              </div>
+
+              {/* Status pill: turn / check / checkmate / draw */}
+              <div
+                className={`cc-status-pill${snapshot.inCheck ? ' check' : ''}`}
+                data-status={statusText}
+              >
+                {statusText}
+              </div>
             </div>
 
             {/* Review analysis overlay */}
@@ -1933,81 +2706,13 @@ const [historyOpen, setHistoryOpen] = useState(false);
               </div>
             )}
 
+            <WaitingDialog
+              open={onlineWaiting}
+              label="Waiting for opponent…"
+              onCancel={onCancelChallenge}
+              onNewOpponent={onNewOpponent}
+            />
            </div>
-
-          {/* === Mobile-only bottom-of-page controls ===
-              During a live game: ← → flip-board resign.
-              After the game (and before the user opens review/analysis):
-              Game Review | Analysis.  These are hidden on desktop. */}
-          {isLivePlay && !isGameEnded && (
-            <div className="cc-mobile-game-nav">
-              <button
-                type="button"
-                className="cc-mobile-nav-btn"
-                onClick={onJumpBack}
-                disabled={viewPly <= 0}
-                title="Previous move"
-              >
-                ‹
-              </button>
-              <button
-                type="button"
-                className="cc-mobile-nav-btn"
-                onClick={onJumpForward}
-                disabled={viewPly >= fullHistory.length}
-                title="Next move"
-              >
-                ›
-              </button>
-              <button
-                type="button"
-                className="cc-mobile-nav-btn"
-                onClick={onFlip}
-                title="Flip board"
-              >
-                ⇅
-              </button>
-              {canResign && (
-                <button
-                  type="button"
-                  className="cc-mobile-nav-btn"
-                  onClick={onResign}
-                  title="Resign"
-                >
-                  ⚑
-                </button>
-              )}
-              {canOfferDraw && (
-                <button
-                  type="button"
-                  className="cc-mobile-nav-btn"
-                  onClick={onOfferDraw}
-                  title="Offer draw"
-                >
-                  ½
-                </button>
-              )}
-            </div>
-          )}
-
-          {isGameEnded && !isReviewMode && settings.gameMode !== 'analysis' && (
-            <div className="cc-mobile-game-over-footer">
-              <button
-                type="button"
-                className="cc-mobile-gameover-btn primary"
-                onClick={onReview}
-              >
-                Game Review
-              </button>
-              <button
-                type="button"
-                className="cc-mobile-gameover-btn"
-                onClick={onEnterAnalysis}
-              >
-                Analysis
-              </button>
-            </div>
-          )}
 
           {/* === Right sidebar (grid column on desktop, stacked below
                  board on mobile when in review/analysis) === */}
@@ -2020,37 +2725,71 @@ const [historyOpen, setHistoryOpen] = useState(false);
           >
             {fullHistory.length > 0 ? (
               <>
-                <div className="cc-arrow-toolbar">
-                  <span className="cc-arrow-label">ARROW</span>
-                  {(['green', 'red', 'yellow', 'blue'] as ArrowColor[]).map((c) => (
-                    <button key={c} type="button" className={`cc-arrow-swatch cc-arrow-${c}${arrowColor === c ? ' selected' : ''}`} aria-label={`${c} arrow`} title={`${c[0].toUpperCase()}${c.slice(1)} arrow`} onClick={() => setArrowColor(c)} />
-                  ))}
-                  <button type="button" className="cc-arrow-clear" onClick={onClearArrows} disabled={arrows.length === 0} title="Clear all arrows (Esc)">Clear</button>
-                </div>
-
-                <div className="cc-sidebar-analysis">
-                  <div className="cc-engine-status">{engineStatusText}</div>
-                  {engine.status === 'error' && engine.error && (
-                    <div className="cc-engine-error">{engine.error}</div>
+                {/* Top row: review buttons aligned with White player strip */}
+                <div className="cc-sidebar-top">
+                  {isGameEnded && !isReviewMode && <button className="cc-review-btn" onClick={onReview}><span className="cc-action-icon">↻</span> Game Review</button>}
+                  {isReviewMode && <button className="cc-review-btn" onClick={onExitReview}>Back to result</button>}
+                  {fullHistory.length > 0 && (
+                    <button className="cc-review-btn cc-capture-btn" onClick={() => setCaptureGameOpen(true)}>
+                      <span className="cc-action-icon">🎬</span> Capture Game
+                    </button>
                   )}
                 </div>
+
+                {/* Engine status + error inline */}
+                {engine.status === 'error' && engine.error && (
+                  <div className="cc-engine-error" style={{padding:'6px 12px'}}>{engine.error}</div>
+                )}
 
                 <div className="cc-sidebar-section cc-move-list">
-                  <div className="cc-moves-nav">
-                    <button className="cc-nav-btn" onClick={onJumpStart} disabled={viewPly <= 0} aria-label="Jump to start" title="Jump to start">⏮</button>
-                    <button className="cc-nav-btn" onClick={onJumpBack} disabled={viewPly <= 0} aria-label="Step back" title="Step back (←)">◀</button>
-                    <button className="cc-nav-btn" onClick={onJumpForward} disabled={viewPly >= fullHistory.length} aria-label="Step forward" title="Step forward (→)">▶</button>
-                    <button className="cc-nav-btn" onClick={onJumpEnd} disabled={viewPly >= fullHistory.length} aria-label="Jump to end" title="Jump to end">⏭</button>
-                  </div>
-                  <MoveHistory history={fullHistory} sanMoves={moveHistorySANS} currentPly={viewPly} onJumpTo={onJumpTo} classifications={moveClassifications.classifications} enabledCategories={settings.reviewEnabledCategories} linesByPly={moveClassifications.linesByPly} perPlyEvals={analysisEvalsRef.current} currentEval={viewPly === 0 ? { cp: null, mate: null } : analysisEvalsRef.current.get(viewPly) ?? { cp: null, mate: null }} engineStatus={{ depth: engine.bestLine?.depth ?? 0, thinking: engine.status === 'thinking' }} />
-                  {bestLinePv && bestLinePv.length > 0 && (
-                    <div className="cc-engine-line">
-                      <div className="cc-engine-line-label">Best line</div>
-                      <div className="cc-engine-line-pv">{bestLinePv.join(' ')}</div>
+                  {/* Review tabs: show when classifications are available */}
+                  {isReviewMode && moveClassifications.classifications.length > 0 && (
+                    <div className="cc-review-tabs">
+                      <button type="button" className={`cc-review-tab${sidebarTab === 'moves' ? ' active' : ''}`} onClick={() => setSidebarTab('moves')}>Moves</button>
+                      <button type="button" className={`cc-review-tab${sidebarTab === 'review' ? ' active' : ''}`} onClick={() => setSidebarTab('review')}>Review</button>
                     </div>
+                  )}
+                  {sidebarTab === 'review' && isReviewMode && moveClassifications.classifications.length > 0 ? (
+                    <ReviewPanel
+                      classifications={moveClassifications.classifications}
+                      resultText={gameResultText}
+                    />
+                  ) : (
+                    <>
+                      {/* Engine status + nav buttons on one line */}
+                      <div className="cc-sidebar-status-row">
+                        <div className="cc-engine-status">{engineStatusText}</div>
+                        <div className="cc-moves-nav">
+                          <button className="cc-nav-btn" onClick={onJumpStart} disabled={viewPly <= 0} aria-label="Jump to start" title="Jump to start">⏮</button>
+                          <button className="cc-nav-btn" onClick={onJumpBack} disabled={viewPly <= 0} aria-label="Step back" title="Step back (←)">◀</button>
+                          <button className="cc-nav-btn" onClick={onJumpForward} disabled={viewPly >= fullHistory.length} aria-label="Step forward" title="Step forward (→)">▶</button>
+                          <button className="cc-nav-btn" onClick={onJumpEnd} disabled={viewPly >= fullHistory.length} aria-label="Jump to end" title="Jump to end">⏭</button>
+                        </div>
+                      </div>
+                      <MoveHistory history={fullHistory} sanMoves={moveHistorySANS} currentPly={viewPly} onJumpTo={onJumpTo} classifications={moveClassifications.classifications} enabledCategories={settings.reviewEnabledCategories} linesByPly={moveClassifications.linesByPly} perPlyEvals={analysisEvalsRef.current} currentEval={viewPly === 0 ? { cp: null, mate: null } : analysisEvalsRef.current.get(viewPly) ?? { cp: null, mate: null }} engineStatus={{ depth: engine.bestLine?.depth ?? 0, thinking: engine.status === 'thinking' }} opening={lichessHeaders?.Opening ?? moveClassifications.openingName} />
+                      {engine.allLines.length > 0 && (
+                        <div className="cc-engine-line">
+                          <div className="cc-engine-line-label">Best lines</div>
+                          {engine.allLines.slice(0, settings.analysisLineCount).map((line, idx) => {
+                            const evalStr = line.scoreMate !== null
+                              ? `M${Math.abs(line.scoreMate)}`
+                              : (line.scoreCp !== null
+                                ? `${line.scoreCp > 0 ? '+' : ''}${(line.scoreCp / 100).toFixed(2)}`
+                                : '');
+                            return (
+                              <div key={idx} className="cc-engine-line-row">
+                                <span className="cc-engine-line-eval">{evalStr}</span>
+                                <span className="cc-engine-line-pv">{line.pv.length > 0 ? convertPvToSan(fen, line.pv).join(' ') : '\u2014'}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
 
+                {/* Footer */}
                 <div className="cc-sidebar-footer">
                   {isLivePlay && !isGameEnded && (
                     <div className="cc-game-actions">
@@ -2058,9 +2797,6 @@ const [historyOpen, setHistoryOpen] = useState(false);
                       {canOfferDraw && <button className="cc-action-btn" onClick={onOfferDraw}>🤝 Offer Draw</button>}
                     </div>
                   )}
-
-                  {isGameEnded && !isReviewMode && <button className="cc-review-btn" onClick={onReview}><span className="cc-action-icon">↻</span> Game Review</button>}
-                  {isReviewMode && <button className="cc-review-btn" onClick={onExitReview}>Back to result</button>}
 
                   {preMovesEnabled && (queuedCount > 0 || pendingPreMoveFrom) && (
                     <div className="cc-premove-banner">
@@ -2145,6 +2881,14 @@ const [historyOpen, setHistoryOpen] = useState(false);
           onCancel={onCancelPromotion}
         />
       )}
+      <GameResultDialog
+        open={showGameResultNow}
+        resultText={gameResultText}
+        onRematch={onRematch}
+        onAnalyse={onAnalyseFromResult}
+        onReview={onReviewFromResult}
+        onClose={onCloseGameResult}
+      />
       <GameHistory open={historyOpen} onClose={() => setHistoryOpen(false)} onSelect={onHistorySelect} />
       <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <NewGameDialog
@@ -2163,6 +2907,13 @@ const [historyOpen, setHistoryOpen] = useState(false);
         moves={fullHistory}
         headers={lichessHeaders}
         currentPly={viewPly}
+      />
+      <CaptureGameDialog
+        open={captureGameOpen}
+        onClose={() => setCaptureGameOpen(false)}
+        fullHistory={fullHistory}
+        classifications={moveClassifications.classifications}
+        defaultCategories={settings.reviewEnabledCategories}
       />
       {resignPrompt && (
         <ConfirmDialog

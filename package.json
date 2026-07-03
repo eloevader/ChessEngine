@@ -1,7 +1,7 @@
 {
   "name": "chess-analyzer",
   "private": true,
-  "version": "0.18.21",
+  "version": "0.39.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
