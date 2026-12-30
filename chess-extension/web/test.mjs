@@ -1,0 +1,124 @@
+import {chromium} from 'playwright-core';
+import assert from 'node:assert/strict';
+import {initial960,position,fen,root,advance,load} from './game.js';
+import {parseUci} from 'chessops/util';
+import {spawn} from 'node:child_process';
+const ranks=new Set();
+for(let i=0;i<960;i++){
+ const rank=fen(initial960(i)).split('/')[0];
+ assert.match(rank,/r.*k.*r/);
+ assert.equal((rank.lastIndexOf('b')-rank.indexOf('b'))%2,1);
+ ranks.add(rank);
+}
+assert.equal(ranks.size,960);
+assert(ranks.has('rnbqkbnr'));
+assert(fen(initial960(518)).startsWith('rnbqkbnr'));
+for(const [rank,uci,expected] of [['RK1R4','b1d1','R4RK1'],['R5KR','g1h1','R4RK1'],['1R2K2R','e1b1','2KR3R']]){
+ const node=root(position('4k3/8/8/8/8/8/8/'+rank+' w KQ - 0 1'));
+ assert.equal(fen(advance(node,parseUci(uci),'960').pos).split('/').at(-1).split(' ')[0],expected);
+}
+console.log('960 arrangements and castling passed');
+const server=spawn(process.execPath,['serve.mjs'],{env:{...process.env,PORT: '4813'},windowsHide:true});
+await new Promise((resolve,reject)=>{server.stdout.once('data',resolve);server.on('error',reject);server.once('exit',()=>reject(Error('server exited')))});
+let browser;
+try{
+ browser=await chromium.launch({executablePath:process.env.CHROME||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true});
+ const p=await browser.newPage({viewport:{width:1340,height:900}});
+ p.setDefaultTimeout(12000);
+ const errors=[];
+ p.on('response',res=>{if(res.status()>=400)errors.push(res.url())});
+ p.on('pageerror',e=>{console.log(e.message);errors.push(e.message)});
+ p.on('console',m=>{if(m.type()==='error')console.log(m.text().slice(0,160))});
+ const base='http://127.0.0.1:4813/';
+ await p.goto(base);
+ const click=id=>p.click('#'+id);
+ async function move(code){
+   const b=await p.locator('cg-board').boundingBox();
+   const xy=s=>[b.x+(s.charCodeAt(0)-96.5)*b.width/8,b.y+(8.5-Number(s[1]))*b.height/8];
+   await p.mouse.move(...xy(code));await p.mouse.down();await p.mouse.move(...xy(code.slice(2)),{steps:3});await p.mouse.up();await p.waitForTimeout(42);
+ }
+ await p.screenshot({path:'desktop.png'});
+ await click('start');await move('e2e4');await move('g1f3');await move('b1c3');
+ console.log('queued',await p.textContent('#queue'),await p.textContent('#error'));
+ assert.equal(await p.locator('.queued').count(),2);
+ await p.waitForFunction(()=>document.querySelectorAll('#history button').length>=6);
+ console.log('played',await p.textContent('#history'));
+ await click('analyze');
+ await p.waitForSelector('#lines button');
+ await p.waitForSelector('#board .badge');
+ console.log('evaluation',await p.textContent('#meter'),await p.textContent('#grade'));
+ await click('reset');await move('d2d4');await click('back');await move('e2e4');await click('back');
+ assert.equal(await p.locator('#branches button').count(),2);
+ await click('load');await p.fill('#text','1. e4 e5 2. Nf3 Nc6 *');await click('apply');
+ await p.waitForSelector('#lines button');
+ await click('reviewLine');
+ await p.waitForFunction(()=>document.querySelectorAll('#history button[title]').length===4&&document.querySelector('#reviewLine').textContent==='Review line');
+ await p.setViewportSize({width:390,height:844});
+ await p.screenshot({path:'mobile.png',fullPage:true});
+ assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ await click('load');await p.fill('#text','4k3/8/8/8/8/8/8/RK1R4 w KQ - 0 1');await p.check('#custom');await click('apply');await move('b1d1');
+ assert.match(await p.textContent('#history'),/O-O/);
+ await click('new');await p.click('[data-variant="960"]');await p.click('[data-side="black"]');await click('start');
+ await p.waitForFunction(()=>document.querySelectorAll('#history button').length===1);
+ console.log('960 engine',await p.textContent('#history'));
+ await p.reload();await click('resume');assert.equal(await p.textContent('#variant'),'Chess960');
+ await click('new');await p.click('[data-side="white"]');await click('start');
+ await move('e2e4');await move('g1f3');await click('cancel');
+ assert.equal(await p.locator('.queued').count(),0);
+ await p.click('a[href="insights.html"]');
+ await p.fill('#lichess','Player');await p.click('#profile button');
+ await p.setInputFiles('#file',{name:'mate.pgn',mimeType:'text/plain',buffer:Buffer.from('[White "Player"]\n[Black "Bot"]\n[Result "0-1"]\n\n1. f3 e5 2. g4 Qh4# 0-1')});
+ await p.waitForFunction(()=>document.querySelector('#status').textContent.match(/reviewed|stopped/i),null,{timeout:45000});
+ console.log('import',await p.textContent('#status'));assert.match(await p.textContent('#status'),/1 reviewed/);
+ await p.screenshot({path:'insights.png',fullPage:true});
+ assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ await p.click('#gallery .gallery-meta a');
+ await p.waitForSelector('#lines button');
+ await p.waitForSelector('#reviewLine');
+ await click('reviewLine');
+ await p.waitForFunction(()=>document.querySelectorAll('#history button[title]').length===4&&document.querySelector('#reviewLine').textContent==='Review line');
+ await click('first');await p.waitForSelector('#lines button');
+ const mobile=await browser.newPage({hasTouch:true,isMobile:true,viewport:{width:375,height:812}});
+ await mobile.goto(base+'#analysis');
+ const box=await mobile.locator('cg-board').boundingBox();
+ await mobile.touchscreen.tap(box.x+box.width*4.5/8,box.y+box.height*6.5/8);
+ await mobile.touchscreen.tap(box.x+box.width*4.5/8,box.y+box.height*4.5/8);
+ await mobile.waitForSelector('#history button');
+ assert.match(await mobile.textContent('#history'),/e4/);
+ console.log('Insights to analysis, line review and touch input passed');
+ await p.goto(base);await p.selectOption('#clock','3+2');await click('start');await move('e2e4');
+ assert.match(await p.textContent('#bottom time'),/3:0[12]/);
+ await p.goto(base+'?mode=studies');await click('dismiss');await move('e2e4');await click('studies');
+ await p.fill('#studyName','Openings');await click('saveStudy');await p.fill('#notes textarea','Centre');await p.click('#notes button');
+ await p.goto(base+'?mode=studies');await p.click('#shelf .spread button');assert.equal(await p.inputValue('#notes textarea'),'Centre');
+ await p.goto(base+'#analysis');await click('settings');await p.selectOption('#animation','arcade');await click('threats');await click('bestArrow');await click('legal');await p.click('#preferences button');
+ await p.waitForSelector('#danger:has-text("If you pass")');await move('e2e4');
+ await p.waitForSelector('.moveGlyph');await p.waitForSelector('#board .badge');
+ await p.route('https://lichess.org/api/**',async route=>{
+   const u=route.request().url();
+   const sample={puzzle:{id:'one',rating:1200,solution:['e2e4','e7e5','g1f3'],fen:'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'}};
+   if(u.endsWith('.pgn'))return route.fulfill({body:'[White "Alice"]\n[Black "Bob"]\n\n1. e4 { [%clk 0:03:00] } e5 { [%clk 0:02:59] } *\n\n[White "Eve"]\n[Black "Meg"]\n[Result "1-0"]\n\n1. d4 d5 1-0',contentType:'text/plain'});
+   const tour={name:'Open',id:'open'},round={name:'Final',id:'abcd',ongoing:true};
+   await route.fulfill({json:u.endsWith('broadcast/open')?{tour,rounds:[round]}:u.includes('broadcast')?{active:[{tour,round},{tour:{name:'Championship',dates:[Date.now()+600000]},round:{name:'Semifinals',startsAt:Date.now()+600000}}],upcoming:[{tour:{name:'Future'},round:{name:'Open'}}],past:{currentPageResults:[{tour:{name:'Finished'},round:{name:'End'}}]}}:u.includes('batch')?{puzzles:[{game:{pgn:'e4 e5'},puzzle:{id:'test',rating:999,solution:['g1f3']}}]}:sample});
+ });
+ await p.goto(base+'?mode=puzzles');await p.click('text=Daily puzzle');await p.waitForSelector('#actions button');
+ await move('e2e4');await p.waitForSelector('text=Keep going');await move('g1f3');await p.waitForSelector('text=Solved!');
+ for(const title of ['Puzzle Rush · 3 min','Puzzle Streak']){
+   await p.click('text=All modes');await p.click('text='+title);await p.waitForSelector('text=White to move');await move('g1f3');await p.waitForSelector('text=Solved!');
+ }
+ await p.goto(base+'?mode=watch');await p.waitForSelector('.event');
+ const sections=p.locator('.events');
+ assert.match(await sections.nth(0).textContent(),/Championship/);
+ assert.doesNotMatch(await sections.nth(0).locator('.event').filter({hasText:'Championship'}).textContent(),/LIVE/);
+ assert.match(await sections.nth(1).textContent(),/Future/);
+ assert.match(await sections.nth(2).textContent(),/Finished/);
+ await p.locator('.event').filter({hasText:'Open'}).first().click();await p.waitForSelector('.match');await p.click('text=Bird’s view');
+ await p.waitForSelector('.running');assert.equal(await p.locator('.tvBoard').count(),2);
+ await p.click('text=Shuffle colors');await p.locator('.mini').first().click();assert.match(await p.textContent('#played'),/e5/);
+ await click('prevMove');assert.match(await p.textContent('#played'),/e4/);await click('follow');assert.match(await p.textContent('#played'),/e5/);
+ await p.click('text=Standings');await p.waitForSelector('.match:has-text("1 pts")');
+ await p.click('text=Results');assert.equal(await p.locator('.match').count(),1);
+ await p.click('text=Schedule');await p.waitForSelector('.match:has-text("Final")');
+ console.log('Clock, chapter notes, puzzles and broadcasts passed');
+ assert.deepEqual(errors,[]);console.log('PASS');
+}finally{await browser?.close();server.kill()}

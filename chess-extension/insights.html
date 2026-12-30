@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Insights · Chess Analyzer</title><link rel="stylesheet" href="chessground.css"><link rel="stylesheet" href="insights.css">
+</head>
+<body>
+<header><div class="wrap"><span class="brand"><img src="icons/icon48.png" alt="" width="28" height="28">Chess Analyzer</span>
+<nav><a href="recordings.html">Recordings</a><label class="file-period">File range<select id="filePeriod" aria-describedby="fileHint"></select></label><button id="import">Import PGN or backup</button><input hidden type="file" accept=".pgn,.json" id="file"><button id="export">Back up</button></nav></div></header>
+<main class="wrap">
+<div class="row"><div><h1>My Insights</h1><div id="intro"></div></div><button id="practice" class="accent">Practice overlooked moves</button></div>
+<details id="accounts"><summary>Player profiles</summary>
+<form id="profile"><label>Lichess username<input id="lichess" autocomplete="off" maxlength="50"></label><label>Chess.com username<input id="chesscom" autocomplete="off" maxlength="50"></label><button class="accent">Save profiles</button></form>
+<p>Enter the usernames you play under. Only moves by a matching player appear here. Reviews stay in this browser profile. Import a finished PGN to analyze an older game locally.</p></details>
+<section id="history"><div class="row"><h2>Game history</h2><button id="syncHistory" class="accent">Analyze my history</button></div>
+<form id="historyOptions" hidden><p>Choose saved profiles. Download public finished standard games and analyze missing games locally with Stockfish. All time can take hours or days. Keep Chrome running. You can close this tab.</p><div class="row"><label>Import range<select id="historyPeriod"></select></label><label><input type="checkbox" id="syncLi"> Lichess</label><label><input type="checkbox" id="syncCc"> Chess.com</label><button class="accent">Start analysis</button></div></form>
+<div class="row"><span id="historyStatus" role="status"></span><button hidden id="pauseHistory">Pause</button><button hidden id="resumeHistory">Resume</button></div></section>
+<div class="row"><span id="refreshStatus" role="status"></span>
+<nav><button id="regrade" disabled title="Apply current rules using saved engine lines only">Refresh classifications</button>
+<button id="outdated" hidden>Re-analyze outdated</button>
+<button id="reanalyze" disabled>Re-analyze all</button></nav></div>
+<p>Refresh uses saved lines only. Re-analysis runs Stockfish from scratch for your saved profiles, regardless of filters. Keep this page open until it finishes.</p>
+<p id="fileHint" hidden>All time can take hours for large PGN files. Choose a shorter file range for a faster import.</p>
+<p id="status" role="status"></p>
+<form id="filters">
+<label>Platform<select name="site"><option value="">Both sites & imports</option><option value="lichess">Lichess</option><option value="chesscom">Chess.com</option><option value="pgn">Local PGN</option></select></label>
+<label>Format<select name="speed"><option value="">All formats</option></select></label>
+<label>Side<select name="color"><option value="">Both colors</option><option value="white">White</option><option value="black">Black</option></select></label>
+<label>Result<select name="result"><option value="">All results</option><option>Win</option><option>Draw</option><option>Loss</option><option>Unknown</option></select></label>
+<label>Phase<select name="phase"><option value="">All phases</option><option>Opening</option><option>Middlegame</option><option>Endgame</option></select></label>
+<button type="reset">Reset</button>
+<label>Game dates<select id="filterPeriod"></select></label><label>From<input type="date" name="from"></label><label>Through<input type="date" name="to"></label>
+<label>Opponent min<input type="number" name="min" min="0" placeholder="Any rating"></label>
+<label>Opponent max<input type="number" name="max" min="0" placeholder="Any rating"></label>
+<label class="search">Opponent or game ID<input name="search" type="search" placeholder="Search your games"></label>
+</form>
+<section><div class="row"><h2>Games by classification</h2><button id="all">All five</button></div>
+<div id="cards"></div></section>
+<section class="trend"><div class="row"><h2 id="metric"></h2><span id="range"></span></div><div id="chart"></div></section>
+<section><div class="row"><h2 id="heading">Move collection</h2><span id="count"></span></div>
+<div id="gallery"></div>
+<div id="empty" hidden></div>
+<div id="pages" class="row"><button id="prev">Previous</button><span id="page"></span><button id="next">Next games</button></div>
+</section>
+<footer>* Review date when the game date is unavailable. Evaluation is from White’s perspective. Phase is estimated from move number and remaining material.</footer>
+</main>
+<dialog><div class="row"><h2 id="positionTitle"></h2><button id="close" aria-label="Close">✕</button></div><p id="prompt"></p>
+<div class="position-layout"><div id="preview"><div id="playerTop"></div><div id="board"></div><div id="ground" hidden></div><div id="evaluation" hidden><span></span><b></b></div><div id="playerBottom"></div></div>
+<aside id="training" hidden>
+<div class="training-head"><strong id="goal"></strong><span id="turn"></span></div>
+<progress id="steps" max="3" value="0"></progress>
+<p id="feedback" role="status"></p>
+<div id="promote" hidden aria-label="Promote pawn"></div>
+<div id="playedLine" aria-label="Moves played"></div>
+<details id="solutionLine"><summary>Best line</summary><p id="pv"></p></details>
+<div class="training-actions"><button id="reveal">Play best move</button><button id="retry" hidden>Retry move</button><button id="restart">Restart</button><button id="continue" hidden>Keep playing</button><button id="another" class="accent">Skip puzzle</button></div>
+</aside></div><button hidden id="swap">Correct player sides</button><p id="answer" role="status"></p>
+<div class="row" id="playback"><button id="beforeMove">Before</button><button id="playMove" class="accent">Pause</button><button id="afterMove">After</button><button id="saveGif">Save GIF</button><button id="tryPosition" class="accent" hidden>Practice this position</button></div>
+</dialog>
+<script src="rules.js"></script><script src="book.js"></script><script src="badges.js"></script><script src="review.js"></script>
+<script src="recording-info.js"></script><script src="local-search.js"></script>
+<script src="insights-data.js"></script><script src="insights-store.js"></script><script src="insights-import.js"></script><script src="move-gif.js"></script><script src="chessground.js"></script><script src="practice.js"></script><script src="insights.js"></script>
+<script src="history-panel.js"></script></body></html>

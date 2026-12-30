@@ -1,0 +1,8 @@
+Unmodified artwork from https://github.com/lichess-org/lila
+
+Wood4 by the lila authors and pirouetti, AGPL-3.0-or-later (AGPL.txt)
+https://github.com/lichess-org/lila/blob/master/public/images/board/wood4.jpg
+
+Merida by Armando Hernandez Marroquin, GPL-2.0-or-later (GPL.txt)
+https://github.com/lichess-org/lila/tree/master/public/piece/merida
+https://github.com/lichess-org/lila/blob/master/COPYING.md

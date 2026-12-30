@@ -1,0 +1,15 @@
+:root{--card:#1b2221;--line:#343e3c;--mint:#a6e1bc;--muted:#acb9b6}
+body{background:#111615}
+header{background:#161c1b}
+.brand{color:#f3f6f5;font-size:20px}
+button,input,select{background:#24302e;border-color:var(--line)}
+input,select,.game-moves button{background:#141a19}
+#history,details{margin-block:12px}
+details>summary{padding:3px 0}
+#filters{border:0;margin:0;padding:12px 0}
+#profile input{width:100%}
+#cards button[aria-pressed="true"]{background:#293f36}
+@media(max-width:620px){.wrap{padding:0 12px}nav{gap:8px}.row h1{font-size:24px}#profile{align-items:start}#cards{gap:8px}#cards button{padding:9px}.brand{width:100%}header nav{width:100%}nav label{font-size:12px}#historyOptions label{white-space:normal}}
+
+
+.brand img{background:var(--mint);border-radius:9px;padding:2px}

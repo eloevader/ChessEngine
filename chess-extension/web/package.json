@@ -1,0 +1,1 @@
+{"name":"chess-insights-web","private":true,"type":"module","scripts":{"build":"node build.mjs","start":"node serve.mjs","test":"node test.mjs"},"dependencies":{"@noble/hashes":"^1.8.0","chessops":"^0.15.0","esbuild":"^0.28.1","playwright-core":"^1.56.1","stockfish":"^19.0.2"}}
