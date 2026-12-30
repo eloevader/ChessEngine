@@ -6,7 +6,7 @@ import {initial960,root,advance,fen,load,path,outcome,premoveDests,projected,pos
 import {stop,search} from './engine.js';
 
 import {activities,library} from './extra.js';
-let clock=null,activity,study;
+let clock=null,activity,study,broadcastGame;
 const $=id=>document.getElementById(id);
 const bots=[
  ['Pip','🐣','#f3d292',1,'Learning the basics'],
@@ -182,6 +182,7 @@ function showHistory(){
 }
 function render(){
  if(mode==='extra'){
+   if(broadcastGame){broadcastGame.players(orientation);draw();return}
    if(!activity.names)return;
    for(const [id,c] of [['top',opposite(orientation)],['bottom',orientation]])$(id).textContent=activity.names[c];
    draw();return;
@@ -189,7 +190,7 @@ function render(){
  study?.render(node,mode==='analysis');
  const analysis=mode==='analysis',setup=mode==='setup';
  document.title='Chess Insights · '+(analysis?'Analyze':'Play');
- $('playTab').classList.toggle('active',!analysis);$('analysisTab').classList.toggle('active',analysis);
+ $('playTab').classList.toggle('active',!analysis);$('analysisTab').classList.toggle('active',analysis&&!broadcastGame);
  $('setup').hidden=!setup;$('workspace').hidden=setup;
  $('engine').hidden=$('analysisTools').hidden=$('arrows').hidden=$('meter').hidden=!analysis;
  $('meter').hidden=!analysis||!prefs.evalBar;
@@ -211,6 +212,11 @@ function render(){
  $('comparison').textContent=analysis?node.comparison||'':'';
  $('grade').textContent=analysis&&prefs.grades&&node.tag?node.san+' · '+TAG_LABEL[node.tag]:'';
  if(analysis)$('grade').title=prefs.grades?node.explanation||'':'';
+ if(broadcastGame){
+   broadcastGame.players(orientation);
+   $('variant').textContent='Variation';
+   $('context').textContent='BROADCAST ANALYSIS';
+ }
  draw();showHistory();if(mode==='play'&&clock)paintClock();
 }
 function play(move){
@@ -475,15 +481,52 @@ $('export').onclick=()=>{
 resume=JSON.parse(localStorage.getItem('recentGame')||'null');
 pickBot(1);settings();
 study=library({current:()=>({node,variant,orientation}),open:(n,v,o)=>{orientation=o;enter('analysis',n,v)}});
+// Keep broadcast updates independent of the move tree used by the engine.
+const broadcast={
+ get analyzing(){return !!broadcastGame&&mode==='analysis'},
+
+ attach(game){
+   const changed=broadcastGame?.id!==game.id;
+   broadcastGame=game;
+   if(changed){orientation='white';window.scrollTo(0,0);cg.redrawAll()}
+   if(mode==='analysis')return;
+   if(node!==game.node&&$('promote').open)$('promote').close();
+   node=game.node;activity.ready=true;
+   $('variant').textContent=game.status;
+   $('returnLive').hidden=game.following;
+   $('returnLive').onclick=game.follow;
+   render();
+ },
+ analyze(move){
+   if(!broadcastGame||mode!=='extra')return;
+   // Replay into a fresh tree so a variation never alters the broadcast.
+   const line=path(node);
+   node=root(line[0].pos.clone());
+   for(const n of line.slice(1))node=advance(node,parseUci(n.code),'standard');
+   mode='analysis';$('returnLive').hidden=false;document.querySelector('main aside').scrollTop=0;
+   if(move)play(move);else {render();think()}
+ },
+ reset(keepBoard=false){
+   if(!broadcastGame)return;
+   epoch++;stop();clearBatch();cg.setAutoShapes([]);cg.setShapes([]);cg.cancelMove();
+   if($('promote').open)$('promote').close();
+   $('workspace').hidden=$('meter').hidden=$('returnLive').hidden=true;
+   $('error').textContent='';$('danger').textContent='';
+   mode='extra';activity.ready=false;if(!keepBoard)broadcastGame=null;
+   document.querySelector('main aside').scrollTop=0;
+   document.title='Chess Insights · Watch';
+ }
+};
 const section=new URLSearchParams(location.search).get('mode');
 if(['puzzles','watch'].includes(section)){
+ if(section==='watch')document.body.classList.add('watchPage');
  mode='extra';$('setup').hidden=true;$('extra').hidden=false;
  for(const id of ['playTab','analysisTab']){
    $(id).classList.remove('active');$(id).onclick=null;$(id).href='./'+(id==='playTab'?'':'#analysis');
  }
  document.querySelector('a[href="?mode='+section+'"]').classList.add('active');
  $('variant').textContent=cap(section);
- activity=activities(section,(n,o)=>{node=n;if(o)orientation=o;render()},cue);
+ activity=activities(section,(n,o)=>{node=n;if(o)orientation=o;render()},cue,broadcast);
  activity.start();
 }else if(section==='studies'){
  enter('analysis',root(),'standard');$('studies').click();

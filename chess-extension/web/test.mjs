@@ -66,6 +66,7 @@ try{
  await move('e2e4');await move('g1f3');await click('cancel');
  assert.equal(await p.locator('.queued').count(),0);
  await p.click('a[href="insights.html"]');
+ assert.deepEqual(await p.locator('header nav a').allTextContents(),['Chess Insights','Play','Analyze','Puzzles','Studies','Watch','Insights','⚙']);
  await p.fill('#lichess','Player');await p.click('#profile button');
  await p.setInputFiles('#file',{name:'mate.pgn',mimeType:'text/plain',buffer:Buffer.from('[White "Player"]\n[Black "Bot"]\n[Result "0-1"]\n\n1. f3 e5 2. g4 Qh4# 0-1')});
  await p.waitForFunction(()=>document.querySelector('#status').textContent.match(/reviewed|stopped/i),null,{timeout:45000});
@@ -94,12 +95,13 @@ try{
  await p.goto(base+'#analysis');await click('settings');await p.selectOption('#animation','arcade');await click('threats');await click('bestArrow');await click('legal');await p.click('#preferences button');
  await p.waitForSelector('#danger:has-text("If you pass")');await move('e2e4');
  await p.waitForSelector('.moveGlyph');await p.waitForSelector('#board .badge');
+ let updated=false;
  await p.route('https://lichess.org/api/**',async route=>{
    const u=route.request().url();
    const sample={puzzle:{id:'one',rating:1200,solution:['e2e4','e7e5','g1f3'],fen:'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'}};
    if(u.endsWith('/abcd.pgn'))await new Promise(resolve=>setTimeout(resolve,1200));
    if(u.endsWith('/second'))return route.fulfill({json:{tour:{name:'Previous stage',id:'second'},rounds:[{name:'Final',id:'stage2',ongoing:true}]}});
-   if(u.endsWith('.pgn'))return route.fulfill({body:'[White "Alice"]\n[Black "Bob"]\n\n1. e4 { [%clk 0:03:00] } e5 { [%clk 0:02:59] } *\n\n[White "Eve"]\n[Black "Meg"]\n[Result "1-0"]\n\n1. d4 d5 1-0',contentType:'text/plain'});
+   if(u.endsWith('.pgn'))return route.fulfill({body:'[White "Alice"]\n[Black "Bob"]\n\n1. e4 { [%clk 0:03:00] } e5 { [%clk 0:02:59] } '+(updated?'2. Bc4 ':'')+'*\n\n[White "Eve"]\n[Black "Meg"]\n[Result "1-0"]\n\n1. d4 d5 1-0',contentType:'text/plain'});
    const tour={name:'Open',id:'open'},round={name:'Final',id:'abcd',ongoing:true};
    await route.fulfill({json:u.endsWith('broadcast/open')?{tour,rounds:[round],group:{name:'Open',tours:[tour,{id:'second',name:'Previous stage'}]}}:u.includes('broadcast')?{active:[{tour,round},{tour:{name:'Championship',dates:[Date.now()+600000]},round:{name:'Semifinals',startsAt:Date.now()+600000}}],upcoming:[{tour:{name:'Future'},round:{name:'Open'}}],past:{currentPageResults:[{tour:{name:'Finished'},round:{name:'End'}}]}}:u.includes('batch')?{puzzles:[{game:{pgn:'e4 e5'},puzzle:{id:'test',rating:999,solution:['g1f3']}}]}:sample});
  });
@@ -118,6 +120,23 @@ try{
  await p.waitForSelector('.running');assert.equal(await p.locator('.tvBoard').count(),2);
  await p.click('text=Shuffle colors');await p.locator('.mini').first().click();assert.match(await p.textContent('#played'),/e5/);
  await click('prevMove');assert.match(await p.textContent('#played'),/e4/);await click('follow');assert.match(await p.textContent('#played'),/e5/);
+ await p.setViewportSize({width:1370,height:730});
+ await p.waitForTimeout(220);
+ const before=await p.locator('#board').boundingBox();
+ assert(before.x<30 && before.y+before.height<730);
+ await move('g1f3');await p.waitForSelector('#returnLive');
+ assert.match(await p.textContent('#history'),/Nf3/);
+ updated=true;await p.click('#tv button:text-is("Refresh")');
+ await p.waitForSelector('#played:has-text("Bc4")');
+ assert.match(await p.textContent('#history'),/Nf3/);
+ await p.evaluate(()=>{const pane=document.querySelector('aside');pane.scrollTop=pane.scrollHeight;window.scrollTo(0,document.body.scrollHeight)});
+ assert.equal((await p.locator('#board').boundingBox()).width,before.width);
+ assert.equal((await p.locator('header').boundingBox()).y,0);
+ assert.equal((await p.locator('#board').boundingBox()).y,before.y);
+ await p.screenshot({path:'variation.png'});
+ await click('returnLive');await p.waitForSelector('#played:has-text("Bc4")');
+ assert(await p.locator('#workspace').isHidden());
+ await p.screenshot({path:'live.png'});
  await p.click('text=Standings');await p.waitForSelector('.match:has-text("1 pts")');
  await p.click('text=Results');assert.equal(await p.locator('.match').count(),1);
  await p.click('text=Schedule');await p.waitForSelector('.match:has-text("Final")');

@@ -74,11 +74,11 @@ async function request(route){
  if(!response.ok)throw Error('Feed returned '+response.status);
  return route.endsWith('.pgn')?response.text():response.json();
 }
-export function activities(section,show,cue){
+export function activities(section,show,cue,broadcast){
  const state={names:{white:'White',black:'Black'},ready:false};
  const panel=$('extra');
  document.title='Chess Insights · '+(section==='watch'?'Watch':'Puzzles');
- if(section==='watch')state.start=()=>watch(request);
+ if(section==='watch')state.start=()=>watch(request,state,broadcast);
  else puzzles(panel,state,show,cue);
  return state;
 }

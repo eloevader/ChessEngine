@@ -1,7 +1,7 @@
 import {parsePgn,startingPosition,parseComment} from 'chessops/pgn';
 import {parseSan} from 'chessops/san';
 import {makeSquare,roleToChar} from 'chessops/util';
-import {root,advance,fen,path} from './game.js';
+import {root,advance,path} from './game.js';
 
 const $=id=>document.getElementById(id);
 function el(tag,cls='',text=''){
@@ -63,17 +63,25 @@ function clockText(s){
  s=Math.max(0,Math.ceil(s));return (s>=3600?Math.floor(s/3600)+':':'')+String(Math.floor(s/60)%60).padStart(2,'0')+':'+String(s%60).padStart(2,'0');
 }
 function tick(){
- for(const t of document.querySelectorAll('#tv time[data-end]'))t.textContent='≈ '+clockText((Number(t.dataset.end)-Date.now())/1000);
+ for(const t of document.querySelectorAll('#tv time[data-end],.watchGame #stage time[data-end]'))t.textContent='≈ '+clockText((Number(t.dataset.end)-Date.now())/1000);
 }
 
-export function watch(request){
+export function watch(request,state,broadcast){
+ const main=document.querySelector('main');
+ state.move=m=>broadcast.analyze(m);
  document.querySelector('main').hidden=true;
  const tv=el('article');tv.id='tv';document.body.append(tv);
  let photos=localStorage.getItem('watchPhotos')!=='off';
  if(location.hostname.endsWith('.github.io')&&!localStorage.getItem('watchPhotos'))photos=false;
- let entries=[],chosen,detail,round,games=[],current,ply=null,flipped=false;
+ let entries=[],chosen,detail,round,games=[],current,ply=null;
  let tab='Games',generation=0,query='',limit=6,seed=0,refreshed=0,busy=false;
  let theme=localStorage.getItem('watchTheme')||JSON.parse(localStorage.getItem('boardSettings')||'{}').theme||'wood';
+ function leaveBoard(){
+   if(main.hidden)return;
+   broadcast.reset();main.hidden=true;document.body.append(tv);
+   document.body.classList.remove('watchGame');
+   window.scrollTo(0,0);
+ }
  const cache=new Map(),lastSeen=new Map();
  const fetchRound=id=>request('broadcast/round/'+encodeURIComponent(id)+'.pgn').then(parse);
  function person(p){
@@ -97,7 +105,7 @@ export function watch(request){
    if(photos&&t.image)cover.append(photo(t.image));return cover;
  }
  function home(){
-   generation++;chosen=null;busy=false;tv.replaceChildren();
+   leaveBoard();generation++;chosen=null;busy=false;tv.replaceChildren();
    const heading=el('div','tvRow');heading.append(el('h1','','Watch chess'),button('Refresh',directory),link('Chess.com Events ↗','https://www.chess.com/events'));
    const label=el('label'),toggle=el('input');toggle.type='checkbox';toggle.checked=photos;
    toggle.onchange=()=>{photos=toggle.checked;localStorage.setItem('watchPhotos',photos?'on':'off');paint(search.value.toLowerCase())};
@@ -141,7 +149,7 @@ export function watch(request){
    }catch{if(token===generation)tv.replaceChildren(el('p','','Broadcasts unavailable.'),button('Retry',directory))}
  }
  async function open(entry){
-   const token=++generation;chosen=entry;busy=false;cache.clear();lastSeen.clear();query='';tab='Games';current=null;games=[];refreshed=0;
+   leaveBoard();const token=++generation;chosen=entry;busy=false;cache.clear();lastSeen.clear();query='';tab='Games';current=null;games=[];refreshed=0;
    tv.replaceChildren(button('‹ Events',home),el('h2','',entry.tour.name));
    window.scrollTo(0,0);
    let data;
@@ -193,6 +201,14 @@ export function watch(request){
      if(token!==generation)return;
      games=fresh;cache.set(round.id,games);refreshed=Date.now();
      $('sync').textContent='Updated '+new Date().toLocaleTimeString();
+     if(broadcast.analyzing){
+       const live=games.find(g=>g.id===current);
+       if(live&&$('played')){
+         const latest=decode(live).at(-1);
+         $('played').textContent='Latest · '+(latest.san?latest.number+' '+latest.san:'Starting position');
+       }
+       return;
+     }
      if(tab!=='Schedule'&&tab!=='Standings'){
        const focused=document.activeElement===$('tvBody').querySelector('input');
        const caret=focused?document.activeElement.selectionStart:0;
@@ -207,6 +223,7 @@ export function watch(request){
    finally{if(token===generation)busy=false}
  }
  function render(){
+   if(!current)leaveBoard();
    for(const b of $('tabs').children)b.setAttribute('aria-pressed',b.textContent===tab);
    const body=$('tvBody');body.replaceChildren();
    if(tab==='Schedule'){
@@ -222,7 +239,7 @@ export function watch(request){
    if(current){
      const game=games.find(g=>g.id===current);
      if(game)return single(game,controls,list);
-     current=null;
+     current=null;leaveBoard();
    }
    const filter=el('input');filter.type='search';filter.placeholder='Find a player';filter.value=query;
    filter.oninput=()=>{query=filter.value;paint()};
@@ -251,14 +268,14 @@ export function watch(request){
    paint();
    if(tab==='Bird’s view')body.append(el('small','','Highest combined ratings first. ≈ clocks count down from the last reported move.'));
  }
- function select(g){current=g.id;ply=null;flipped=false;render()}
+ function select(g){current=g.id;ply=null;render()}
  function palette(controls){
    const select=el('select');select.ariaLabel='Board color';
    for(const t of [...themes,'random'])select.add(new Option(t[0].toUpperCase()+t.slice(1),t));
    select.value=theme;select.onchange=()=>{theme=select.value;localStorage.setItem('watchTheme',theme);render()};
    controls.append(select,button('Shuffle colors',()=>{seed+=1+Math.floor(Math.random()*5);theme='random';localStorage.setItem('watchTheme',theme);render()}));
  }
- function frame(g,index,flip){
+ function frame(g,index,flip,individual=false){
    const box=el('div','frame');
    let nodes;
    try{nodes=decode(g)}catch{box.textContent='Position unavailable';return box}
@@ -274,24 +291,57 @@ export function watch(request){
      }
      row.append(person(g[side]),time);return row;
    }
+   if(individual){
+     const following=index===null;
+     const status=following?(g.result==='*'?'Following':g.result):'Replay';
+     const follow=()=>{
+       broadcast.reset(true);ply=null;render();
+       if(!round.finished)refresh(true);
+     };
+     const players=orientation=>{
+       for(const [id,side] of [['top',orientation==='white'?'black':'white'],['bottom',orientation]]){
+         const row=strip(side);
+         if(broadcast.analyzing)row.querySelector('time').remove();
+         $(id).replaceChildren(...row.childNodes);
+       }
+       for(const t of themes)$('board').classList.toggle(t,t===color);
+     };
+     broadcast.attach({id:g.id,node:n,players,follow,following,status});
+     return follow;
+   }
    box.append(strip(flip?'white':'black'),board(n,color,flip),strip(flip?'black':'white'));
    const played=el('small','',(n.san?n.number+' '+n.san:'Starting position')+' · '+(index!==null?'Replay':g.result==='*'?'Following':g.result));
    if(current)played.id='played';box.append(played);return box;
  }
  function single(g,controls,list){
    controls.append(button('‹ Back to boards',()=>{current=null;render()}));palette(controls);
-   list.className='single';
-   list.append(frame(g,ply,flipped));
-   if(!g.nodes)return;
+   try{decode(g)}catch{leaveBoard();list.textContent='Position unavailable';return}
+   if(main.hidden){
+     document.body.classList.add('watchGame');
+     $('extra').hidden=true;
+     document.querySelector('main aside').append(tv);
+     main.hidden=false;
+   }
+   const follow=frame(g,ply,false,true);
    const end=g.nodes.length-1;
-   const tools=el('div','tvRow');
-   function step(text,id,index){const b=button(text,()=>{ply=index;render()});b.id=id;tools.append(b)}
-   step('‹ Back','prevMove',Math.max(0,(ply??end)-1));step('Next ›','step',Math.min(end,(ply??end)+1));step('Follow','follow',null);
-   tools.append(button('Flip',()=>{flipped=!flipped;render()}),button('Analyze',()=>{
-     sessionStorage.setItem('reviewGame',JSON.stringify({start:fen(g.nodes[0].pos),moves:g.nodes.slice(1).map(n=>[n.code]),ply:Math.min(ply??end,end),mine:flipped?'black':'white'}));
-     location.assign('./#analysis');
-   }));
-   list.append(tools,el('small','','≈ Estimated from broadcast clocks. Updates may be delayed.'));
+   const at=Math.min(ply??end,end),n=g.nodes[at];
+   const played=el('strong','',(n.san?n.number+' '+n.san:'Starting position')+' · '+(ply!==null?'Replay':g.result==='*'?'Following':g.result));
+   played.id='played';
+   const tools=el('div','tvRow watchSteps');
+   function step(text,id,index){
+     const b=button(text,()=>{ply=index;render()});b.id=id;b.disabled=index===at;tools.append(b);
+   }
+   step('‹ Back','prevMove',Math.max(0,at-1));step('Next ›','step',Math.min(end,at+1));
+   const latest=button('Follow',follow);latest.id='follow';
+   tools.append(latest,button('Analyze',()=>broadcast.analyze()));
+   const moves=el('div','relayMoves');
+   g.nodes.slice(1).forEach((m,i)=>{
+     const b=button((i%2===0?m.number+' ':'')+m.san,()=>{ply=i+1;render()});
+     b.setAttribute('aria-pressed',i+1===at);moves.append(b);
+   });
+   list.append(played,tools,moves,el('small','relayInfo','Move a piece to explore a variation. ≈ Clocks are estimates from the broadcast.'));
+   const selected=moves.querySelector('[aria-pressed=true]');
+   if(selected)moves.scrollTop=selected.offsetTop-moves.clientHeight/2;
  }
  function standings(){
    const body=$('tvBody');body.replaceChildren();
