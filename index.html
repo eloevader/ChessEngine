@@ -48,12 +48,17 @@
 <label>Highlight check<input type="checkbox" id="check"></label>
 <label>Draw arrows and circles<input type="checkbox" id="drawing"></label>
 <label>Show dragged piece shadow<input type="checkbox" id="ghost"></label>
+<label>Move sounds<input type="checkbox" id="sounds"></label>
+<details id="premoveAudio"><summary>Premove sound</summary>
+<p id="clipStatus" role="status"></p>
+<label>Custom clip<input id="clipInput" type="file" accept="audio/*"></label>
+<button type="button" id="clipPreview">Preview</button> <button type="button" id="clipReset">Use default</button>
+</details>
 <h3>Analysis and review</h3>
 <label>Engine classifications<input type="checkbox" id="grades"></label>
 <label>Evaluation bar<input type="checkbox" id="evalBar"></label>
 <label>Best move arrow<input type="checkbox" id="bestArrow"></label>
 <label>Opponent threat arrow<input type="checkbox" id="threats"></label>
-<label>Move sounds<input type="checkbox" id="sounds"></label>
 <label>Engine lines<select id="multi"><option>1</option><option>2</option><option>3</option></select></label>
 <label>Analysis time<select id="duration"><option value="400">Fast</option><option value="1500">1.5 seconds</option><option value="5000">5 seconds</option></select></label>
 <p><a href="./analyzer.html">Open classic Chess Analyzer ↗</a></p></form></dialog>

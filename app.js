@@ -17,7 +17,6 @@
       unlock();
       if (!context) return;
       const [start, end, duration, type] = {
-        premove: [920, 290, 0.067, "triangle"],
         success: [530, 1120, 0.19, "sine"],
         wrong: [230, 105, 0.22, "triangle"],
         timeout: [840, 185, 0.68, "sine"]
@@ -33,6 +32,75 @@
       osc.start(t);
       osc.stop(t + duration);
     };
+  }
+  function premoveSound(enabled) {
+    const key = "premoveClip";
+    const input2 = document.getElementById("clipInput"), status = document.getElementById("clipStatus");
+    const reset = document.getElementById("clipReset");
+    let audio2;
+    function select(clip) {
+      audio2?.pause();
+      audio2 = new Audio(clip?.src || "insights-sounds/Move.mp3");
+      audio2.preload = "auto";
+      if (!clip) {
+        audio2.volume = 0.48;
+        audio2.preservesPitch = false;
+        audio2.playbackRate = 1.45;
+      }
+      reset.disabled = !clip;
+      status.textContent = (clip?.name || "Soft piece tap") + " \xB7 Saved in this browser only";
+    }
+    function play2() {
+      if (!enabled()) return;
+      audio2.currentTime = 0;
+      audio2.play().catch(() => {
+      });
+    }
+    select(JSON.parse(localStorage.getItem(key) || "null"));
+    document.getElementById("clipPreview").onclick = play2;
+    reset.onclick = () => {
+      localStorage.removeItem(key);
+      select(null);
+      play2();
+    };
+    input2.onchange = async () => {
+      const file = input2.files[0];
+      if (!file) return;
+      input2.value = "";
+      if (file.size > 512 * 1024) {
+        status.textContent = "Choose a clip under 512 KB.";
+        return;
+      }
+      input2.disabled = reset.disabled = true;
+      try {
+        const src = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = reject;
+          reader.readAsDataURL(file);
+        });
+        const probe = new Audio();
+        await new Promise((resolve, reject) => {
+          probe.onloadedmetadata = resolve;
+          probe.onerror = reject;
+          probe.src = src;
+        });
+        if (!(probe.duration > 0 && probe.duration <= 2)) {
+          status.textContent = "Choose a sound up to two seconds long.";
+          return;
+        }
+        const clip = { src, name: file.name };
+        localStorage.setItem(key, JSON.stringify(clip));
+        select(clip);
+        play2();
+      } catch {
+        status.textContent = "Could not save the clip. Try a short MP3 or WAV file.";
+      } finally {
+        input2.disabled = false;
+        reset.disabled = !localStorage.getItem(key);
+      }
+    };
+    return play2;
   }
 
   // node_modules/@badrap/result/dist/mjs/index.mjs
@@ -2839,12 +2907,12 @@
         options.add(from + d);
         if (from >> 3 === (d > 0 ? 1 : 6)) options.add(from + d * 2);
       }
-      const dest = [...options].filter((to) => to >= 0 && to < 64 && !p.board[color].has(to));
+      const dest = [...options].filter((to) => to >= 0 && to < 64 && !p.board.king.has(to) && (!p.board[color].has(to) || piece.role !== "pawn" || from % 8 !== to % 8));
       if (piece.role === "king") for (const side2 of ["a", "h"]) {
         const rook = p.castles.rook[color][side2];
         if (rook == null || !p.board[color].has(rook) || !p.board.rook.has(rook)) continue;
         if (p.castles.path[color][side2].intersects(p.board.occupied)) continue;
-        dest.push(rook);
+        if (!dest.includes(rook)) dest.push(rook);
         if (variant2 !== "960") dest.push(kingCastlesTo(color, side2));
       }
       map.set(makeSquare(from), dest.map(makeSquare));
@@ -2857,6 +2925,13 @@
     for (const move of queue2) {
       if (!p.board[color].has(move.from)) break;
       p.turn = color;
+      if (p.board[color].has(move.to)) {
+        const castle = p.board.king.has(move.from) && Object.values(p.castles.rook[color]).includes(move.to);
+        if (!castle) {
+          p.castles.discardRook(move.to);
+          p.board.take(move.to);
+        }
+      }
       p.play(move);
       valid++;
     }
@@ -3959,7 +4034,8 @@
   var shown;
   var cache = /* @__PURE__ */ new Map();
   var batchToken = 0;
-  var effect = boardEffects(() => prefs.sounds && (mode === "play" || section === "puzzles"));
+  var effect = boardEffects(() => prefs.sounds && section === "puzzles");
+  var queueSound = premoveSound(() => prefs.sounds);
   var audio = Object.fromEntries(["Move", "Capture", "Castle", "Check", "Checkmate"].map((name) => [name, new Audio("insights-sounds/" + name + ".mp3")]));
   function cue(san) {
     if (!prefs.sounds) return;
@@ -4106,11 +4182,16 @@
     if (waiting) {
       p.turn = mine;
       p.epSquare = void 0;
+      const capture = code.match(/x([a-h][1-8])/i);
+      if (capture) {
+        const square = parseSquare(capture[1].toLowerCase());
+        if (p.board[mine].has(square) && !p.board.king.has(square)) p.board.set(square, { color: opposite(mine), role: "pawn" });
+      }
     }
     const m = parseUci(code.toLowerCase()) || parseSan(p, code) || parseSan(p, code.replace(/^[kqrbn]/, (c) => c.toUpperCase()));
     if (!m || m.from == null || p.board.get(m.from)?.color !== p.turn) return false;
     const from = makeSquare(m.from), to = makeSquare(m.to);
-    if (waiting ? !premoveDests(p, mine, variant).get(from)?.includes(to) : !p.isLegal(m) && !(p.board.get(m.from).role === "pawn" && p.isLegal({ ...m, promotion: "queen" }))) return false;
+    if (waiting ? !premoveDests(shown, mine, variant).get(from)?.includes(to) : !p.isLegal(m) && !(p.board.get(m.from).role === "pawn" && p.isLegal({ ...m, promotion: "queen" }))) return false;
     if (m.promotion && (!["queen", "knight", "bishop", "rook"].includes(m.promotion) || p.board.get(m.from).role !== "pawn" || m.to >= 8 && m.to < 56)) return false;
     onMove(from, to, m.promotion);
     return true;
@@ -4177,8 +4258,10 @@
       if (promotion) m.promotion = promotion;
       if (queued) {
         if (prefs.premoves && queue.length < 10 && piece.color === mine) {
+          const castle = piece.role === "king" && Object.values(shown.castles.rook[mine]).includes(m.to);
+          if (!castle && shown.board[mine].has(m.to)) m.recapture = true;
           queue.push(m);
-          effect("premove");
+          queueSound();
         }
         draw();
       } else if (node.pos.isLegal(m)) play(m);
@@ -4348,7 +4431,8 @@
       if (result) queue = [];
       if (node.pos.turn === mine && queue.length) {
         const next = queue.shift();
-        if (node.pos.isLegal(next)) return play(next, true);
+        const targetReady = !next.recapture || node.pos.board[opposite(mine)].has(next.to);
+        if (targetReady && node.pos.isLegal(next)) return play(next, true);
         queue = [];
         cg.cancelMove();
         remember();

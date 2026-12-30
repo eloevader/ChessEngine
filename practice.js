@@ -17,7 +17,6 @@
       unlock();
       if (!context) return;
       const [start, end, duration, type] = {
-        premove: [920, 290, 0.067, "triangle"],
         success: [530, 1120, 0.19, "sine"],
         wrong: [230, 105, 0.22, "triangle"],
         timeout: [840, 185, 0.68, "sine"]
