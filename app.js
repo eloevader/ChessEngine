@@ -60,13 +60,13 @@
         return Result2.ok(res2);
       }
       const res = {};
-      const keys = Object.keys(obj);
-      for (let i = 0; i < keys.length; i++) {
-        const item = obj[keys[i]];
+      const keys2 = Object.keys(obj);
+      for (let i = 0; i < keys2.length; i++) {
+        const item = obj[keys2[i]];
         if (item.isErr) {
           return item;
         }
-        res[keys[i]] = item.value;
+        res[keys2[i]] = item.value;
       }
       return Result2.ok(res);
     }
@@ -1100,6 +1100,75 @@
       to: defined(rookFrom) ? rookFrom : move.to
     };
   };
+
+  // controls.js
+  function keyboard(host, enabled, submit) {
+    const form = document.createElement("form");
+    form.className = "notation";
+    form.innerHTML = '<input aria-label="Enter move" placeholder="Type e4, Nf3 or e2e4" maxlength="12" autocomplete="off" autocapitalize="off" spellcheck="false"><button>Move</button><small role="status"></small>';
+    const input2 = form.firstChild, status = form.lastChild;
+    host.append(form);
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      if (!enabled() || !submit(input2.value.trim().replaceAll("0", "O"))) {
+        status.textContent = "Check the move";
+        input2.select();
+        return;
+      }
+      status.textContent = "";
+      input2.value = "";
+      input2.blur();
+    };
+    input2.oninput = () => status.textContent = "";
+    const key = (e) => {
+      if (e.ctrlKey || e.altKey || e.metaKey || !enabled() || form.hidden) return;
+      if (e.target === input2 && e.key === "Escape") {
+        input2.value = "";
+        input2.blur();
+        status.textContent = "";
+        e.stopPropagation();
+        return;
+      }
+      if (e.target.closest("input,textarea,select,[contenteditable]") || document.querySelector("dialog[open]:not(:has(.notation))")) return;
+      if (/^[a-hknoqr0]$/i.test(e.key)) {
+        e.preventDefault();
+        input2.focus({ preventScroll: true });
+        input2.value = e.key;
+        status.textContent = "";
+      }
+    };
+    document.addEventListener("keydown", key, true);
+    return { form, destroy() {
+      document.removeEventListener("keydown", key, true);
+      form.remove();
+    } };
+  }
+  function promotionIcon(button3, color, key) {
+    const name = { Q: "Queen", R: "Rook", B: "Bishop", N: "Knight" }[key];
+    button3.setAttribute("aria-label", name);
+    button3.title = name + " (" + key + ")";
+    button3.dataset.key = key;
+    const image = new Image();
+    image.src = "insights-art/" + color[0] + key + ".svg";
+    image.alt = name;
+    button3.replaceChildren(image);
+  }
+  function centerPicker(panel, board2) {
+    const rect = board2.getBoundingClientRect();
+    panel.style.left = rect.left + rect.width / 2 + "px";
+    panel.style.top = Math.max(panel.offsetHeight / 2, Math.min(innerHeight - panel.offsetHeight / 2, rect.top + rect.height / 2)) + "px";
+  }
+  function handlePromotion(e, chooser) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    const key = e.key.toUpperCase();
+    if (!["Q", "R", "B", "N"].includes(key)) return;
+    const button3 = chooser.querySelector('[data-key="' + key + '"]');
+    if (button3) {
+      e.preventDefault();
+      e.stopPropagation();
+      button3.click();
+    }
+  }
 
   // node_modules/chessops/dist/esm/san.js
   var makeSanWithoutSuffix = (pos, move) => {
@@ -2876,7 +2945,8 @@
       n = advance(n, m, "standard");
       n.time = { ...n.parent.time };
       for (const note of item.comments || []) {
-        const seconds = parseComment(note).clock;
+        const { clock: seconds, evaluation } = parseComment(note);
+        if (evaluation) n.score = evaluation.mate != null ? { mate: evaluation.mate } : { cp: Math.round(100 * evaluation.pawns) };
         if (seconds != null) n.time[side2] = seconds;
       }
     }
@@ -2914,6 +2984,30 @@
     const tv = el("article");
     tv.id = "tv";
     document.body.append(tv);
+    let birdEval = localStorage.getItem("birdEval") === "on", birdToken = 0, retryAt = 0;
+    function birdMeter(n) {
+      const bar = el("span", "birdMeter"), fill = el("i");
+      bar.append(fill);
+      function paint(score) {
+        const pct = score?.mate != null ? score.mate > 0 ? 100 : 0 : 100 / (1 + Math.exp(-368208e-8 * (score?.cp || 0)));
+        fill.style.height = pct + "%";
+        bar.title = !score ? "Evaluating\u2026" : score.mate != null ? "M" + score.mate : (score.cp / 100).toFixed(2);
+        bar.setAttribute("aria-label", bar.title);
+      }
+      paint(n.score);
+      if (!n.score) bar.run = async () => paint(await broadcast2.score(n));
+      return bar;
+    }
+    async function evaluateBirds(list, token) {
+      for (const bar of list.querySelectorAll(".birdMeter")) {
+        if (token !== birdToken || !bar.isConnected || current2 || document.hidden) return;
+        if (bar.run) try {
+          await bar.run();
+        } catch {
+          bar.title = "Engine unavailable";
+        }
+      }
+    }
     let photos = localStorage.getItem("watchPhotos") !== "off";
     if (location.hostname.endsWith(".github.io") && !localStorage.getItem("watchPhotos")) photos = false;
     let entries = [], chosen, detail, round, games = [], current2, ply = null;
@@ -3111,13 +3205,29 @@
       refresh();
     }
     async function refresh(force = false) {
-      if (!chosen || busy) return;
+      if (!chosen || busy || Date.now() < retryAt) return;
       const token = generation;
       busy = true;
       $("sync").textContent = "Updating\u2026";
       try {
         const fresh = round.finished && cache2.has(round.id) && !force ? cache2.get(round.id) : await fetchRound(round.id);
         if (token !== generation) return;
+        const previous = current2 && games.find((g) => g.id === current2);
+        const incoming = current2 && fresh.find((g) => g.id === current2);
+        if (previous && incoming && ply === null && !broadcast2.analyzing) {
+          const before = decode(previous), after = decode(incoming);
+          if (after.length > before.length && before.every((n, i) => n.code === after[i].code)) {
+            const moves = after.slice(before.length);
+            if (moves.length > 4) broadcast2.cue(moves.at(-1).san);
+            else moves.forEach((n, i) => setTimeout(() => {
+              if (generation === token && current2 === incoming.id && ply === null && !broadcast2.analyzing && !document.hidden) broadcast2.cue(n.san);
+            }, i * 190));
+          }
+        }
+        if (previous && !incoming) {
+          $("sync").textContent = "Waiting for board update\u2026";
+          return;
+        }
         games = fresh;
         cache2.set(round.id, games);
         refreshed = Date.now();
@@ -3140,13 +3250,17 @@
             input2?.setSelectionRange(caret, caret);
           }
         } else if (tab === "Standings") standings();
-      } catch {
-        if (token === generation) $("sync").textContent = "Update failed \xB7 retry later";
+      } catch (err) {
+        if (token === generation) {
+          if (err.message.includes("429")) retryAt = Date.now() + 6e4;
+          $("sync").textContent = "Update failed \xB7 retrying automatically";
+        }
       } finally {
         if (token === generation) busy = false;
       }
     }
     function render2() {
+      birdToken++;
       if (!current2) leaveBoard();
       for (const b of $("tabs").children) b.setAttribute("aria-pressed", b.textContent === tab);
       const body = $("tvBody");
@@ -3189,6 +3303,17 @@
         };
         controls.append(count);
         palette(controls);
+        const label = el("label"), check = el("input");
+        check.type = "checkbox";
+        check.id = "birdEval";
+        check.checked = birdEval;
+        check.onchange = () => {
+          birdEval = check.checked;
+          localStorage.setItem("birdEval", birdEval ? "on" : "off");
+          paint();
+        };
+        label.append(check, "Evaluation bars");
+        controls.append(label);
       }
       function paint() {
         const items = games.filter((g) => (tab !== "Results" || g.result !== "*") && (g.white.name + " " + g.black.name).toLowerCase().includes(query.toLowerCase()));
@@ -3206,6 +3331,7 @@
             b.append(frame(g, null, false));
             list.append(b);
           }
+          if (birdEval) evaluateBirds(list, ++birdToken);
         } else for (const g of items) {
           const row = button("", () => select(g), "match");
           row.append(person(g.white), el("b", "", g.result === "*" ? round.ongoing ? "Live" : "vs" : g.result), person(g.black));
@@ -3282,7 +3408,10 @@
         broadcast2.attach({ id: g.id, node: n, players, follow, following, status });
         return follow;
       }
-      box.append(strip(flip ? "white" : "black"), board(n, color, flip), strip(flip ? "black" : "white"));
+      const surface = el("div", "birdSurface");
+      surface.append(board(n, color, flip));
+      if (birdEval) surface.append(birdMeter(n));
+      box.append(strip(flip ? "white" : "black"), surface, strip(flip ? "black" : "white"));
       const played = el("small", "", (n.san ? n.number + " " + n.san : "Starting position") + " \xB7 " + (index !== null ? "Replay" : g.result === "*" ? "Following" : g.result));
       if (current2) played.id = "played";
       box.append(played);
@@ -3313,26 +3442,28 @@
       const played = el("strong", "", (n.san ? n.number + " " + n.san : "Starting position") + " \xB7 " + (ply !== null ? "Replay" : g.result === "*" ? "Following" : g.result));
       played.id = "played";
       const tools = el("div", "tvRow watchSteps");
+      function seek(index) {
+        if (index !== at) broadcast2.cue(g.nodes[index === at - 1 ? at : index].san || g.nodes[at].san);
+        ply = index;
+        render2();
+      }
       function step(text, id, index) {
-        const b = button(text, () => {
-          ply = index;
-          render2();
-        });
+        const b = button(text, () => seek(index));
         b.id = id;
         b.disabled = index === at;
         tools.append(b);
       }
       step("\u2039 Back", "prevMove", Math.max(0, at - 1));
       step("Next \u203A", "step", Math.min(end, at + 1));
-      const latest = button("Follow", follow);
+      const latest = button("Follow", () => {
+        if (at !== end) broadcast2.cue(g.nodes[end].san);
+        follow();
+      });
       latest.id = "follow";
       tools.append(latest, button("Analyze", () => broadcast2.analyze()));
       const moves = el("div", "relayMoves");
       g.nodes.slice(1).forEach((m, i) => {
-        const b = button((i % 2 === 0 ? m.number + " " : "") + m.san, () => {
-          ply = i + 1;
-          render2();
-        });
+        const b = button((i % 2 === 0 ? m.number + " " : "") + m.san, () => seek(i + 1));
         b.setAttribute("aria-pressed", i + 1 === at);
         moves.append(b);
       });
@@ -3396,11 +3527,20 @@
       }
       if (!points.size) body.append(el("p", "", "No completed games loaded."));
     }
+    document.addEventListener("keydown", (event) => {
+      if (!current2 || broadcast2.analyzing || event.target.closest("input,textarea,select,[contenteditable]") || document.querySelector("dialog[open]")) return;
+      if (event.key === "ArrowLeft") $("prevMove")?.click();
+      if (event.key === "ArrowRight") $("step")?.click();
+    });
     directory();
     setInterval(tick, 500);
-    setInterval(() => {
-      if (chosen && $("sync") && !document.hidden && !round?.finished && tab !== "Schedule" && tab !== "Standings") refresh();
-    }, 15e3);
+    function autoRefresh() {
+      if (!chosen || !$("sync") || document.hidden || !round || tab === "Schedule" || tab === "Standings") return;
+      if (!round.finished || games.some((g) => g.result === "*")) refresh(true);
+    }
+    setInterval(autoRefresh, 6e3);
+    document.addEventListener("visibilitychange", autoRefresh);
+    window.addEventListener("pageshow", autoRefresh);
   }
 
   // extra.js
@@ -3497,7 +3637,7 @@
     } };
   }
   async function request(route) {
-    const response = await fetch("https://lichess.org/api/" + route, { signal: AbortSignal.timeout(1e4) });
+    const response = await fetch("https://lichess.org/api/" + route, { cache: route.startsWith("broadcast/") ? "no-store" : "default", signal: AbortSignal.timeout(15e3) });
     if (!response.ok) throw Error("Feed returned " + response.status);
     return route.endsWith(".pgn") ? response.text() : response.json();
   }
@@ -3506,12 +3646,37 @@
     const panel = $2("extra");
     document.title = "Chess Insights \xB7 " + (section2 === "watch" ? "Watch" : "Puzzles");
     if (section2 === "watch") state.start = () => watch(request, state, broadcast2);
-    else puzzles(panel, state, show, cue2);
+    else puzzles(panel, state, show, cue2, broadcast2);
     return state;
   }
-  function puzzles(panel, state, show, cue2) {
+  function puzzles(panel, state, show, cue2, review2) {
+    let puzzleId, reviewing = false;
+    const badge = el2("div", "");
+    badge.id = "puzzleResult";
+    badge.hidden = true;
+    badge.setAttribute("role", "status");
+    $2("stage").insertBefore(badge, $2("stage").querySelector(".tools"));
+    function feedback(correct, text) {
+      const mark2 = correct ? "\u2713" : "\u2715";
+      badge.className = correct ? "correct" : "wrong";
+      badge.hidden = false;
+      badge.textContent = mark2 + " " + text;
+      const stamp = el2("span", mark2);
+      stamp.className = badge.className;
+      stamp.title = text;
+      $2("attempts").append(stamp);
+      $2("attempts").scrollLeft = $2("attempts").scrollWidth;
+    }
+    function clear() {
+      if (reviewing) {
+        review2.puzzle(null);
+        reviewing = false;
+      }
+      badge.hidden = true;
+    }
     let version = 0, deck = [], kind, score, misses, end, interval, n, steps, index, seen;
     function menu() {
+      clear();
       version++;
       clearInterval(interval);
       state.ready = false;
@@ -3526,11 +3691,12 @@
     }
     state.start = menu;
     function start(key) {
+      clear();
       kind = key;
       score = misses = end = 0;
       deck = [];
       seen = /* @__PURE__ */ new Set();
-      panel.innerHTML = '<p class="eyebrow">TRAINING</p><h2></h2><div id="runScore"></div><strong id="status"></strong><div class="choices" id="actions"></div><small id="credit"></small>';
+      panel.innerHTML = '<p class="eyebrow">TRAINING</p><h2></h2><div id="runScore"></div><div id="attempts" aria-label="Attempt history"></div><strong id="status"></strong><div class="choices" id="actions"></div><small id="credit"></small>';
       panel.querySelector("h2").textContent = key === "daily" ? "Daily puzzle" : key === "streak" ? "Puzzle Streak" : key === "practice" ? "Practice" : "Puzzle Rush";
       panel.append(button2("All modes", menu));
       next();
@@ -3568,6 +3734,8 @@
         }
         const p = deck.shift();
         seen.add(p.id);
+        puzzleId = p.id;
+        badge.hidden = true;
         n = p.fen ? root(position(p.fen)) : load(p.pgn, false).node;
         steps = p.solution;
         if (!n.pos.isLegal(parseUci(steps[0]))) throw Error("Invalid puzzle position");
@@ -3577,7 +3745,7 @@
         state.ready = true;
         show(n, n.pos.turn);
         $2("status").textContent = (n.pos.turn === "white" ? "White" : "Black") + " to move";
-        $2("credit").textContent = "Lichess #" + p.id + " \xB7 " + p.rating;
+        $2("credit").textContent = "Lichess #" + p.id + " \xB7 " + p.rating + (kind === "daily" && localStorage.getItem("solvedDaily") === p.id ? " \xB7 \u2713 Completed" : "");
         if (!end && kind.startsWith("rush")) {
           end = Date.now() + Number(kind.at(-1)) * 6e4;
           interval = setInterval(update, 200);
@@ -3606,9 +3774,20 @@
       if (!state.ready || !update()) return show(n);
       const played = advance(n, m, "standard");
       if (played.code !== steps[index] && !played.pos.isCheckmate()) {
-        show(n);
         misses++;
-        if (kind === "streak" || misses === 3 && end) {
+        feedback(false, kind === "streak" ? "Wrong move \xB7 Streak ended" : "Wrong move");
+        if (kind === "daily" || kind === "streak") {
+          version++;
+          state.ready = false;
+          reviewing = true;
+          cue2(played.san);
+          $2("status").textContent = played.san + " was incorrect. Explore the position or step back to try another line.";
+          $2("actions").replaceChildren(button2("Before mistake", () => review2.puzzle(n)), button2(kind === "daily" ? "Retry puzzle" : "New streak", () => start(kind)));
+          review2.puzzle(played);
+          return;
+        }
+        show(n);
+        if (misses === 3 && end) {
           update();
           finish("Run over. The move was " + makeSan(n.pos, parseUci(steps[index])));
           return;
@@ -3620,7 +3799,7 @@
           const id2 = version;
           setTimeout(() => {
             if (id2 === version) next();
-          }, 550);
+          }, 850);
         }
         return;
       }
@@ -3633,6 +3812,8 @@
       if (index >= steps.length || n.pos.isCheckmate()) {
         score++;
         update();
+        feedback(true, "Puzzle completed");
+        if (kind === "daily") localStorage.setItem("solvedDaily", puzzleId);
         $2("status").textContent = "Solved!";
         $2("actions").replaceChildren();
         if (end || kind === "streak") {
@@ -3640,7 +3821,7 @@
           localStorage.setItem(k, Math.max(score, Number(localStorage.getItem(k))));
           setTimeout(() => {
             if (id === version) next();
-          }, 500);
+          }, 850);
         } else $2("actions").append(button2("Next puzzle", kind === "daily" ? () => start("practice") : next));
       } else {
         $2("actions").hidden = true;
@@ -3662,6 +3843,7 @@
   var activity;
   var study;
   var broadcastGame;
+  var puzzleReview = false;
   var $3 = (id) => document.getElementById(id);
   var bots = [
     ["Pip", "\u{1F423}", "#f3d292", 1, "Learning the basics"],
@@ -3737,6 +3919,12 @@
     localStorage.setItem("boardSettings", JSON.stringify(prefs));
     settings();
     render();
+    if (k === "evalBar" && prefs.evalBar && (mode === "setup" || broadcastGame && mode === "extra")) {
+      const target = node;
+      quickScore(target).then(() => {
+        if (target === node) meter(target.score);
+      }).catch((e) => $3("error").textContent = e.message);
+    }
     if (mode === "analysis" && ["multi", "duration", "threats", "bestArrow"].includes(k)) think();
   };
   $3("settings").onclick = () => $3("preferences").showModal();
@@ -3782,6 +3970,7 @@
       gameStart = null;
       $3("error").textContent = "";
       render();
+      think();
     } catch (e) {
       $3("error").textContent = e.message;
     }
@@ -3824,7 +4013,24 @@
     $3("board").append(el3);
     return el3;
   }
+  var keys = keyboard($3("stage"), () => mode !== "setup" && !result && (mode !== "extra" || activity?.ready) && !$3("promote").open && !document.querySelector("main").hidden, (code) => {
+    const waiting = mode === "play" && node.pos.turn !== mine;
+    if (waiting && !prefs.premoves) return false;
+    const p = waiting ? shown.clone() : shown;
+    if (waiting) {
+      p.turn = mine;
+      p.epSquare = void 0;
+    }
+    const m = parseUci(code.toLowerCase()) || parseSan(p, code) || parseSan(p, code.replace(/^[kqrbn]/, (c) => c.toUpperCase()));
+    if (!m || m.from == null || p.board.get(m.from)?.color !== p.turn) return false;
+    const from = makeSquare(m.from), to = makeSquare(m.to);
+    if (waiting ? !premoveDests(p, mine).get(from)?.includes(to) : !p.isLegal(m) && !(p.board.get(m.from).role === "pawn" && p.isLegal({ ...m, promotion: "queen" }))) return false;
+    if (m.promotion && (!["queen", "knight", "bishop", "rook"].includes(m.promotion) || p.board.get(m.from).role !== "pawn" || m.to >= 8 && m.to < 56)) return false;
+    onMove(from, to, m.promotion);
+    return true;
+  });
   function draw() {
+    keys.form.hidden = mode === "setup" || !!result || mode === "extra" && !activity?.ready;
     const board2 = $3("board"), p = node.pos, waiting = mode === "play" && p.turn !== mine;
     const enabled = mode === "extra" ? activity.ready : mode !== "setup" && !result && (!waiting || prefs.premoves);
     shown = waiting ? projected(p, queue, mine) : p;
@@ -3842,8 +4048,11 @@
       burst.onanimationend = () => burst.remove();
     }
     animated = node;
-    board2.querySelectorAll(".queued,.badge").forEach((el3) => el3.remove());
-    queue.forEach((m, i) => pieceMark(makeSquare(m.to), "queued", String(i + 1)));
+    board2.querySelectorAll(".queued,.origin,.badge").forEach((el3) => el3.remove());
+    queue.forEach((m, i) => {
+      pieceMark(makeSquare(m.from), "origin", "");
+      pieceMark(makeSquare(m.to), "queued", String(i + 1));
+    });
     $3("queue").hidden = !queue.length;
     $3("queue").firstElementChild.textContent = queue.length + " queued \xB7 " + queue.map((m) => makeSquare(m.to)).join(" \u2192 ");
     if (mode === "analysis" && prefs.grades && node.tag && node.last) {
@@ -3852,7 +4061,7 @@
       icon.innerHTML = glyphHtml(node.tag, "70%");
     }
   }
-  function onMove(from, to) {
+  function onMove(from, to, promote) {
     if (mode === "setup" || result) return draw();
     const m = { from: parseSquare(from), to: parseSquare(to) };
     const piece = shown.board.get(m.from);
@@ -3867,26 +4076,36 @@
       else draw();
     };
     if (piece.role === "pawn" && (m.to < 8 || m.to >= 56)) {
+      if (typeof promote === "string") return submit(promote);
       if (prefs.queen) return submit("queen");
+      for (const b of $3("promote").querySelectorAll("button")) promotionIcon(b, piece.color, b.dataset.key);
       choice = submit;
       $3("promote").showModal();
+      placePicker();
     } else submit();
   }
   for (const role of ["queen", "rook", "bishop", "knight"]) {
     const btn2 = document.createElement("button");
-    btn2.textContent = cap(role);
+    btn2.dataset.key = role === "knight" ? "N" : role[0].toUpperCase();
     btn2.onclick = () => {
       $3("promote").close();
       choice(role);
     };
     $3("promote").querySelector("div").append(btn2);
   }
+  function placePicker() {
+    if ($3("promote").open) centerPicker($3("promote"), $3("board"));
+  }
+  window.addEventListener("resize", placePicker);
+  window.addEventListener("scroll", placePicker, true);
+  $3("promote").onkeydown = (e) => handlePromotion(e, $3("promote"));
   $3("promote").oncancel = () => draw();
   function nextNode(n) {
     return n.preferred || n.children[0];
   }
   function jump(n) {
     if (!n || mode !== "analysis") return;
+    if (n !== node) cue(n === node.parent ? node.san : n.san || node.san);
     node = n;
     render();
     think();
@@ -3941,9 +4160,12 @@
     $3("last").disabled = $3("next").disabled = !nextNode(node);
   }
   function render() {
+    document.body.classList.toggle("exploring", mode === "analysis" && (puzzleReview || !!broadcastGame));
     if (mode === "extra") {
+      $3("meter").hidden = !broadcastGame || !prefs.evalBar;
       if (broadcastGame) {
         broadcastGame.players(orientation);
+        meter(node.score);
         draw();
         return;
       }
@@ -3960,7 +4182,8 @@
     $3("setup").hidden = !setup2;
     $3("workspace").hidden = setup2;
     $3("engine").hidden = $3("analysisTools").hidden = $3("arrows").hidden = $3("meter").hidden = !analysis;
-    $3("meter").hidden = !analysis || !prefs.evalBar;
+    $3("meter").hidden = !puzzleReview && (!prefs.evalBar || mode === "play" && !result);
+    if (!analysis && !$3("meter").hidden) meter(node.score);
     $3("gameTools").hidden = analysis;
     $3("resume").hidden = !resume;
     $3("from").disabled = node.pos.isEnd();
@@ -3984,6 +4207,11 @@
       broadcastGame.players(orientation);
       $3("variant").textContent = "Variation";
       $3("context").textContent = "BROADCAST ANALYSIS";
+    }
+    if (puzzleReview) {
+      $3("context").textContent = "PUZZLE ANALYSIS";
+      $3("variant").textContent = "Analysis";
+      $3("analysisTab").classList.remove("active");
     }
     draw();
     showHistory();
@@ -4170,6 +4398,12 @@
     stop();
     try {
       if (mode === "analysis") return await analyze(token);
+      if (mode === "setup" || mode === "play" && result) {
+        const target = node;
+        if (prefs.evalBar) await quickScore(target);
+        if (token === epoch && node === target) meter(target.score);
+        return;
+      }
       if (mode !== "play" || result) return;
       if (node.pos.turn === mine) {
         if (queue.length) {
@@ -4368,7 +4602,48 @@
     orientation = o;
     enter("analysis", n, v);
   } });
+  var quickCache = /* @__PURE__ */ new Map();
+  async function quickScore(target) {
+    if (target.score) return target.score;
+    const end = target.pos.outcome();
+    if (end) return target.score = end.winner ? { mate: end.winner === "white" ? 1 : -1 } : { cp: 0 };
+    const key = fen(target.pos);
+    if (!quickCache.has(key)) {
+      const answer = await search(key, variant, { ms: 180, multi: 1 });
+      if (!answer?.lines[0]) return;
+      if (quickCache.size > 250) quickCache.clear();
+      quickCache.set(key, answer.lines[0]);
+    }
+    return target.score = quickCache.get(key);
+  }
   var broadcast = {
+    cue,
+    async score(target) {
+      if (mode !== "extra") return;
+      const score = await quickScore(target);
+      if (score && mode === "extra" && broadcastGame && node === target) meter(score);
+      return score;
+    },
+    puzzle(n) {
+      puzzleReview = !!n;
+      document.body.classList.toggle("puzzleReview", puzzleReview);
+      if (n) {
+        mode = "analysis";
+        node = n;
+        render();
+        think();
+      } else {
+        epoch++;
+        stop();
+        clearBatch();
+        cg.setAutoShapes([]);
+        cg.setShapes([]);
+        $3("workspace").hidden = true;
+        $3("variant").textContent = "Puzzles";
+        document.title = "Chess Insights \xB7 Puzzles";
+        mode = "extra";
+      }
+    },
     get analyzing() {
       return !!broadcastGame && mode === "analysis";
     },
@@ -4381,12 +4656,13 @@
         cg.redrawAll();
       }
       if (mode === "analysis") return;
-      if (node !== game.node && $3("promote").open) $3("promote").close();
+      if (node !== game.node && $3("promote").open && fen(node.pos) !== fen(game.node.pos)) $3("promote").close();
       node = game.node;
       activity.ready = true;
       $3("variant").textContent = game.status;
       $3("returnLive").hidden = game.following;
       $3("returnLive").onclick = game.follow;
+      if (prefs.evalBar && !node.score) this.score(node).catch((e) => $3("error").textContent = e.message);
       render();
     },
     analyze(move) {
@@ -4419,6 +4695,7 @@
       activity.ready = false;
       if (!keepBoard) broadcastGame = null;
       document.querySelector("main aside").scrollTop = 0;
+      document.body.classList.remove("exploring");
       document.title = "Chess Insights \xB7 Watch";
     }
   };
