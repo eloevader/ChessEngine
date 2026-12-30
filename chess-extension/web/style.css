@@ -191,3 +191,11 @@ cg-board square.current-premove{background:#ff77789c}
 .birdMeter i{display:block;background:#fff;position:absolute;bottom:0;width:100%;transition:height .3s}
 @media(min-width:791px){main{--boardSize:min(calc(100dvh - 285px),calc(100vw - 430px))}}
 @media(max-width:790px){#stage{position:relative}#puzzleResult{top:40px}.birdMeter{width:6px}}
+
+#board .endMark,.tvBoard .endMark{position:absolute;width:5%;height:5%;transform:translate(5%,145%);display:grid;place-items:center;pointer-events:none;z-index:10;border-radius:50%;color:white;box-shadow:0 1px 4px #0007;font:bold 3.5cqw/1 system-ui}
+.tvBoard{container-type:inline-size}
+.endMark.won{background:#398345}.endMark.lost{background:#be3838}.endMark.draw{background:#546278}
+#gameResult{font-size:clamp(11px,1vw,14px);font-weight:700;text-align:center;color:#aff1cd}
+#runScore.rushComplete,#puzzleResult.rushComplete{background:#ffd58b;color:#251b0f}
+#runScore.rushComplete{padding:10px;border-radius:7px;text-align:center}
+#runScore.rushComplete::before{content:"Rush complete";display:block;font-size:14px;text-transform:uppercase;letter-spacing:.08em}

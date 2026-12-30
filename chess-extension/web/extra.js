@@ -23,7 +23,7 @@ export function library({current,open}){
  area.oninput=()=>current().node.note=area.value;
  function save(id,name,chapter){
    const {node,variant,orientation}=current(),first=path(node)[0];
-   const encode=n=>({move:n.code,note:n.note,here:n===node,preferred:n.preferred?.code,children:n.children.map(encode)});
+   const encode=n=>({move:n.code,ending:n.ending,note:n.note,here:n===node,preferred:n.preferred?.code,children:n.children.map(encode)});
    const item={id,name,chapter,variant,orientation,start:fen(first.pos),tree:encode(first)};
    try{write([item,...read().filter(x=>x.id!==id)])}catch{alert('Storage full. Chapter could not be saved.');return}
    active=item;render(node,true);$('library').close();
@@ -36,7 +36,7 @@ export function library({current,open}){
  function restore(item){
    let selected;
    function walk(n,data){
-     if(data.here)selected=n;n.note=data.note;
+     if(data.here)selected=n;n.note=data.note;n.ending=data.ending;
      for(const c of data.children){
        const child=advance(n,parseUci(c.move),item.variant);
        if(c.move===data.preferred)n.preferred=child;
@@ -83,10 +83,11 @@ export function activities(section,show,cue,broadcast){
  return state;
 }
 function puzzles(panel,state,show,cue,review){
- let puzzleId,reviewing=false;
+ let puzzleId,reviewing=false,finished=false;
  const badge=el('div','');badge.id='puzzleResult';badge.hidden=true;badge.setAttribute('role','status');
  $('stage').insertBefore(badge,$('stage').querySelector('.tools'));
  function feedback(correct,text){
+   review.effect(correct?'success':'wrong');
    const mark=correct?'✓':'✕';
    badge.className=correct?'correct':'wrong';badge.hidden=false;badge.textContent=mark+' '+text;
    const stamp=el('span',mark);stamp.className=badge.className;stamp.title=text;
@@ -110,16 +111,24 @@ function puzzles(panel,state,show,cue,review){
  }
  state.start=menu;
  function start(key){
-   clear();kind=key;score=misses=end=0;deck=[];seen=new Set();
+   clear();finished=false;kind=key;score=misses=end=0;deck=[];seen=new Set();
    panel.innerHTML='<p class="eyebrow">TRAINING</p><h2></h2><div id="runScore"></div><div id="attempts" aria-label="Attempt history"></div><strong id="status"></strong><div class="choices" id="actions"></div><small id="credit"></small>';
    panel.querySelector('h2').textContent=key==='daily'?'Daily puzzle':key==='streak'?'Puzzle Streak':key==='practice'?'Practice':'Puzzle Rush';
    panel.append(button('All modes',menu));next();
  }
  function finish(reason){
+   if(finished)return;
+   finished=true;
+   const expired=Date.now()>=end;
+   if(expired)review.effect('timeout');
+   $('runScore').classList.add('rushComplete');
+   badge.hidden=false;badge.className='rushComplete';
+   badge.textContent='Rush complete · '+score+' solved';
    ++version;clearInterval(interval);state.ready=false;if(n)show(n);$('actions').hidden=false;$('promote').close();
-   $('status').textContent=reason;$('actions').replaceChildren(button('Play again',()=>start(kind)));
+   $('status').textContent=expired?'Time is up.':reason;$('actions').replaceChildren(button('Play again',()=>start(kind)));
  }
  function update(){
+   if(finished)return false;
    const secs=Math.max(0,Math.ceil((end-Date.now())/1000));
    $('runScore').textContent=score+' solved'+(end?' · '+misses+'/3 misses · '+Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0'):'');
    if(end&&!secs){finish('Time is up.');return false}return true;
@@ -160,27 +169,27 @@ function puzzles(panel,state,show,cue,review){
    if(played.code!==steps[index]&&!played.pos.isCheckmate()){
      misses++;feedback(false,kind==='streak'?'Wrong move · Streak ended':'Wrong move');
      if(kind==='daily'||kind==='streak'){
-       version++;state.ready=false;reviewing=true;cue(played.san);
+       version++;state.ready=false;reviewing=true;
        $('status').textContent=played.san+' was incorrect. Explore the position or step back to try another line.';
        $('actions').replaceChildren(button('Before mistake',()=>review.puzzle(n)),button(kind==='daily'?'Retry puzzle':'New streak',()=>start(kind)));
        review.puzzle(played);return;
      }
      show(n);
-     if(misses===3&&end){update();finish('Run over. The move was '+makeSan(n.pos,parseUci(steps[index])));return}
+     if(misses===3&&end){update();finish('Three misses. The move was '+makeSan(n.pos,parseUci(steps[index])));return}
      $('status').textContent=end?'Miss · next puzzle':'Try another move.';
      if(end){state.ready=false;update();const id=version;setTimeout(()=>{if(id===version)next()},850)}
      return;
    }
-   n=played;index++;state.ready=false;cue(n.san);show(n);
+   n=played;index++;state.ready=false;show(n);
    const id=version;
    if(index>=steps.length||n.pos.isCheckmate()){
-     score++;update();feedback(true,'Puzzle completed');if(kind==='daily')localStorage.setItem('solvedDaily',puzzleId);$('status').textContent='Solved!';$('actions').replaceChildren();
+     score++;if(!update())return;feedback(true,'Puzzle completed');if(kind==='daily')localStorage.setItem('solvedDaily',puzzleId);$('status').textContent='Solved!';$('actions').replaceChildren();
      if(end||kind==='streak'){
        const k='record-'+kind;localStorage.setItem(k,Math.max(score,Number(localStorage.getItem(k))));
        setTimeout(()=>{if(id===version)next()},850);
      }else $('actions').append(button('Next puzzle',kind==='daily'?()=>start('practice'):next));
    }else{
-     $('actions').hidden=true;
+     cue(n.san);$('actions').hidden=true;
      setTimeout(()=>{
        if(id!==version)return;
        n=advance(n,parseUci(steps[index++]),'standard');cue(n.san);state.ready=true;show(n);

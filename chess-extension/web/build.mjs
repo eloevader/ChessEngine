@@ -17,7 +17,7 @@ for(const name of ['insights','practice','insights-store','history-panel','histo
       const analyze=el('a','Analyze');
       analyze.href='./#analysis';
       analyze.onclick=()=>{
-        sessionStorage.setItem('reviewGame',JSON.stringify({start:g.moves[0].fen,mine:g.mine,ply:m.ply,moves:g.moves.map(v=>[v.lan,v.tag])}));
+        sessionStorage.setItem('reviewGame',JSON.stringify({start:g.moves[0].fen,result:g.result,mine:g.mine,ply:m.ply,moves:g.moves.map(v=>[v.lan,v.tag])}));
       };
       meta.append(analyze);
       const url=link(g,m.ply);`);
@@ -26,7 +26,9 @@ for(const name of ['insights','practice','insights-store','history-panel','histo
       ?'Archive unavailable. Check the username or use Import PGN or backup. You can resume the job later.'
       :e.message;`);
  if(name==='practice'){
-   js=js.replace('      chooser.append(button);',`
+   js=js.replace('lock();incorrect=row;', "lock();incorrect=row;if(!muted)effect('wrong');")
+     .replaceAll('lock();complete=true;', "lock();if(!free&&!muted)effect('success');complete=true;")
+     .replace('      chooser.append(button);',`
       if(move)promotionIcon(button,board.turn(),move.promotion.toUpperCase());
       chooser.append(button);
       centerPicker(chooser,root);`).replace("  return ()=>{active=false;",`
@@ -44,7 +46,7 @@ for(const name of ['insights','practice','insights-store','history-panel','histo
   window.addEventListener('resize',place);
   document.addEventListener('keydown',promoteKey);
   return ()=>{entry.destroy();window.removeEventListener('scroll',place,true);window.removeEventListener('resize',place);document.removeEventListener('keydown',promoteKey);active=false;`);
-   await build({stdin:{contents:"import {keyboard,centerPicker,promotionIcon,handlePromotion} from './controls.js';\n"+js,resolveDir:process.cwd()},outfile:out+name+'.js',bundle:true,format:'iife',target:'es2021'});
+   await build({stdin:{contents:"import {puzzleEffects} from './effects.js';const effect=puzzleEffects(()=>JSON.parse(localStorage.getItem('boardSettings')||'{}').sounds!==false);import {keyboard,centerPicker,promotionIcon,handlePromotion} from './controls.js';\n"+js,resolveDir:process.cwd()},outfile:out+name+'.js',bundle:true,format:'iife',target:'es2021'});
    continue;
  }
  write(out+name+'.js',js);

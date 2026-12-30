@@ -47,6 +47,7 @@ export function load(text,custom){
  let node=root(first);
  for(const {san} of game.moves.mainline())node=advance(node,parseSan(node.pos,san),variant);
  if(!node.ply)throw Error('No legal moves found.');
+ recordEnding(node,game.headers);
  return {node,variant};
 }
 export function path(node){
@@ -84,4 +85,28 @@ export function projected(pos,queue,color){
  }
  p.turn=opposite(color);
  return p;
+}
+
+export function recordEnding(node,headers){
+ const score=headers.get('Result');
+ if(['1-0','0-1','1/2-1/2'].includes(score))node.ending={score,reason:headers.get('Termination')||''};
+}
+
+// Results belong to the position where play stopped, never to its variations.
+export function gameResult(node){
+ const actual=outcome(node);
+ const declared=node.ending;
+ if(!actual&&!declared)return;
+ const score=actual?(actual.startsWith('white')?'1-0':actual.startsWith('black')?'0-1':'1/2-1/2'):declared.score;
+ const winner=score==='1-0'?'white':score==='0-1'?'black':null;
+ const reason=actual||declared.reason||'';
+ const detail=/checkmate/i.test(reason)?'Checkmate':/insufficient/i.test(reason)?'Insufficient material':
+   /stalemate/i.test(reason)?'Stalemate':/repetition/i.test(reason)?'Repetition':/fifty|50.move/i.test(reason)?'50-move rule':
+   /resign/i.test(reason)?'Resignation':/time|flag/i.test(reason)?'Time up':/agreement/i.test(reason)?'Agreement':'';
+ const title=[score,winner?(winner==='white'?'White wins':'Black wins'):'Draw',detail].filter(Boolean).join(' · ');
+ const marks=['white','black'].map(side=>({
+   square:node.pos.board.kingOf(side),kind:!winner?'draw':winner===side?'won':'lost',
+   icon:!winner?'½':winner===side?'♛':detail==='Checkmate'?'#':detail==='Time up'?'◷':'⚑'
+ }));
+ return {title,marks,score};
 }

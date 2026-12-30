@@ -1,7 +1,7 @@
 import {parsePgn,startingPosition,parseComment} from 'chessops/pgn';
 import {parseSan} from 'chessops/san';
 import {makeSquare,roleToChar} from 'chessops/util';
-import {root,advance,path} from './game.js';
+import {root,advance,path,recordEnding,gameResult} from './game.js';
 
 const $=id=>document.getElementById(id);
 function el(tag,cls='',text=''){
@@ -35,7 +35,7 @@ function decode(game){
  if(game.nodes)return game.nodes;
  let n=root(startingPosition(game.g.headers).unwrap());n.time={};
  for(const item of game.g.moves.mainline()){
-   const m=parseSan(n.pos,item.san);if(!m)break;
+   const m=parseSan(n.pos,item.san);if(!m)return game.nodes=path(n);
    const side=n.pos.turn;
    n=advance(n,m,'standard');n.time={...n.parent.time};
    for(const note of item.comments||[]){
@@ -44,6 +44,7 @@ function decode(game){
      if(seconds!=null)n.time[side]=seconds;
    }
  }
+ recordEnding(n,game.g.headers);
  return game.nodes=path(n);
 }
 const themes=['wood','green','blue','brown','plum','slate'];
@@ -53,6 +54,11 @@ function board(n,theme,flip){
  for(const [sq,p] of n.pos.board){
    const img=el('img');img.alt='';img.src='insights-art/'+p.color[0]+roleToChar(p.role).toUpperCase()+'.svg';
    square(makeSquare(sq),img);
+ }
+ const end=gameResult(n);
+ if(end){
+   view.title=end.title;
+   for(const mark of end.marks)if(mark.square!=null)square(makeSquare(mark.square),el('span','endMark '+mark.kind,mark.icon));
  }
  function square(name,piece){
    const f=name.charCodeAt(0)-97,r=Number(name[1])-1;
@@ -73,10 +79,13 @@ export function watch(request,state,broadcast){
  document.querySelector('main').hidden=true;
  const tv=el('article');tv.id='tv';document.body.append(tv);
  let birdEval=localStorage.getItem('birdEval')==='on',birdToken=0,retryAt=0;
- function birdMeter(n){
+ const birdScores=new Map();
+ function birdMeter(n,key){
    const bar=el('span','birdMeter'),fill=el('i');
    bar.append(fill);
    function paint(score){
+     if(score)birdScores.set(key,score);
+     else score=birdScores.get(key);
      const pct=score?.mate!=null?(score.mate>0?100:0):100/(1+Math.exp(-.00368208*(score?.cp||0)));
      fill.style.height=pct+'%';
      bar.title=!score?'Evaluating…':score.mate!=null?'M'+score.mate:(score.cp/100).toFixed(2);
@@ -170,7 +179,7 @@ export function watch(request,state,broadcast){
    }catch{if(token===generation)tv.replaceChildren(el('p','','Broadcasts unavailable.'),button('Retry',directory))}
  }
  async function open(entry){
-   leaveBoard();const token=++generation;chosen=entry;busy=false;cache.clear();lastSeen.clear();query='';tab='Games';current=null;games=[];refreshed=0;
+   leaveBoard();const token=++generation;chosen=entry;busy=false;cache.clear();lastSeen.clear();birdScores.clear();query='';tab='Games';current=null;games=[];refreshed=0;
    tv.replaceChildren(button('‹ Events',home),el('h2','',entry.tour.name));
    window.scrollTo(0,0);
    let data;
@@ -351,9 +360,9 @@ export function watch(request,state,broadcast){
      return follow;
    }
    const surface=el('div','birdSurface');surface.append(board(n,color,flip));
-   if(birdEval)surface.append(birdMeter(n));
+   if(birdEval)surface.append(birdMeter(n,round.id+':'+g.id));
    box.append(strip(flip?'white':'black'),surface,strip(flip?'black':'white'));
-   const played=el('small','',(n.san?n.number+' '+n.san:'Starting position')+' · '+(index!==null?'Replay':g.result==='*'?'Following':g.result));
+   const played=el('small','',gameResult(n)?.title||(n.san?n.number+' '+n.san:'Starting position')+' · '+(index!==null?'Replay':g.result==='*'?'Following':g.result));
    if(current)played.id='played';box.append(played);return box;
  }
  function single(g,controls,list){

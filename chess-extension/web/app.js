@@ -1,9 +1,10 @@
+import {puzzleEffects} from './effects.js';
 import {Chess} from 'chessops/chess';
 import {keyboard,promotionIcon,centerPicker,handlePromotion} from './controls.js';
 import {makeSan,parseSan} from 'chessops/san';
 import {chessgroundDests} from 'chessops/compat';
 import {parseUci,parseSquare,makeSquare,opposite} from 'chessops/util';
-import {initial960,root,advance,fen,load,path,outcome,premoveDests,projected,position} from './game.js';
+import {initial960,root,advance,fen,load,path,outcome,gameResult,premoveDests,projected,position} from './game.js';
 import {stop,search} from './engine.js';
 
 import {activities,library} from './extra.js';
@@ -114,6 +115,18 @@ const keys=keyboard($('stage'),()=>mode!=='setup'&&!result&&(mode!=='extra'||act
  if(m.promotion&&(!['queen','knight','bishop','rook'].includes(m.promotion)||p.board.get(m.from).role!=='pawn'||(m.to>=8&&m.to<56)))return false;
  onMove(from,to,m.promotion);return true;
 });
+function drawResult(){
+ const status=$('gameResult');
+ const end=mode==='setup'||mode==='extra'&&!broadcastGame?null:gameResult(node);
+ status.hidden=!end;
+ status.textContent=end?.title||'';
+ $('variant').hidden=!!end;
+ if(!end)return;
+ for(const mark of end.marks){
+   if(mark.square==null)continue;
+   pieceMark(makeSquare(mark.square),'endMark '+mark.kind,mark.icon).title=end.title;
+ }
+}
 function draw(){
  keys.form.hidden=mode==='setup'||!!result||mode==='extra'&&!activity?.ready;
  const board=$('board'),p=node.pos,waiting=mode==='play'&&p.turn!==mine;
@@ -126,7 +139,8 @@ function draw(){
    const burst=pieceMark(node.last[1],'pulse','');burst.onanimationend=()=>burst.remove();
  }
  animated=node;
- board.querySelectorAll('.queued,.origin,.badge').forEach(el=>el.remove());
+ board.querySelectorAll('.queued,.origin,.badge,.endMark').forEach(el=>el.remove());
+ drawResult();
  queue.forEach((m,i)=>{pieceMark(makeSquare(m.from),'origin','');pieceMark(makeSquare(m.to),'queued',String(i+1))});
  $('queue').hidden=!queue.length;
  $('queue').firstElementChild.textContent=queue.length+' queued · '+queue.map(m=>makeSquare(m.to)).join(' → ');
@@ -228,10 +242,10 @@ function render(){
  for(const [id,c] of [['top',opposite(orientation)],['bottom',orientation]]){
    const isBot=!analysis&&c!==(setup?(side==='random'?'white':side):mine);
    const name=analysis?cap(c):isBot?bots[opponent][0]:'You';
-   $(id).innerHTML=avatar(isBot?opponent:-1)+'<span>'+name+'</span><small>'+(analysis?(node.pos.turn===c?'To move':''):(isBot?'Level '+(setup?$('skill').value:level)+' · ':'')+cap(c))+'</small>';
+   $(id).innerHTML=avatar(isBot?opponent:-1)+'<span>'+name+'</span><small>'+(analysis?(!node.ending&&!node.pos.isEnd()&&node.pos.turn===c?'To move':''):(isBot?'Level '+(setup?$('skill').value:level)+' · ':'')+cap(c))+'</small>';
  }
  $('context').textContent=analysis?'POSITION ANALYSIS':'COMPUTER GAME';
- $('turn').textContent=mode==='play'&&result?cap(result):outcome(node)?cap(outcome(node)):analysis?cap(node.pos.turn)+' to move':node.pos.turn===mine?'Your move':bots[opponent][0]+' is thinking…';
+ $('turn').textContent=mode==='play'&&result?cap(result):gameResult(node)?.title||(analysis?cap(node.pos.turn)+' to move':node.pos.turn===mine?'Your move':bots[opponent][0]+' is thinking…');
  $('tip').textContent=variant==='960'?'Castle by moving your king onto its rook.':analysis?'Play a line or select an engine move. Step back to try a variation.':prefs.premoves?'Queue moves while the computer thinks. Right-click or tap Clear to cancel.':'Premoves are off.';
  $('reviewLine').hidden=variant==='960'||(!node.parent&&!node.children.length);
  $('comparison').textContent=analysis?node.comparison||'':'';
@@ -270,7 +284,12 @@ function scoreText(s){
  if(!s)return '—';
  return s.mate!=null?(s.mate<0?'−':'')+'M'+Math.abs(s.mate):(s.cp>0?'+':'')+(s.cp/100).toFixed(2);
 }
+let lastScore;
 function meter(s){
+ const pending=s?.cp==null&&s?.mate==null;
+ if(pending)s=lastScore;
+ else lastScore=s;
+ $('meter').setAttribute('aria-busy',String(pending));
  const bar=$('meter'),label=bar.lastElementChild;
  const white=s?.mate!=null?(s.mate>0?1:0):1/(1+Math.exp(-.00368208*(s?.cp||0)));
  bar.firstElementChild.style.height=100*white+'%';
@@ -282,7 +301,7 @@ function meter(s){
  label.style.top=top?'3px':'auto';label.style.bottom=top?'auto':'3px';
 }
 function lines(rows){
- $('lines').replaceChildren();meter(rows[0]);node.score=rows[0];
+ $('lines').replaceChildren();if(rows[0]){meter(rows[0]);node.score=rows[0]}
  for(const row of rows){
    const copy=node.pos.clone(),moves=[];
    for(const code of row.moves.slice(0,10)){
@@ -417,10 +436,12 @@ async function think(){
 
 function remember(){
  node.game={mine,bot:bots[opponent][0],result:result?(result.startsWith('white')?'1-0':result.startsWith('black')?'0-1':'1/2-1/2'):'*'};
+ node.ending=result?{score:node.game.result,reason:result}:undefined;
  resume={start:fen(path(node)[0].pos),moves:path(node).slice(1).map(n=>n.code),variant,mine,opponent,level,result,clock};
  localStorage.setItem('recentGame',JSON.stringify(resume));
 }
 function enter(next,position,kind){
+ if(path(node)[0]!==path(position)[0])lastScore=undefined;
  clearBatch();epoch++;stop();queue=[];mode=next;node=position;variant=kind;result='';$('error').textContent='';
  if(next!=='analysis')study.clear();
  history.replaceState(null,'',location.pathname+(next==='analysis'?'#analysis':'#play'));
@@ -438,7 +459,7 @@ $('resume').onclick=()=>{
  pickBot(opponent);$('skill').value=level;$('skill').oninput();
  clock=resume.clock||null;
  enter('play',p,resume.variant);if(!resume.result)tick();
- if(resume.result){result=resume.result;epoch++;stop();render()}
+ if(resume.result){result=resume.result;remember();epoch++;stop();render()}
  remember();
 };
 $('start').onclick=()=>{
@@ -498,7 +519,7 @@ $('apply').onclick=()=>{
 };
 $('export').onclick=()=>{
  const nodes=path(node),initial=fen(nodes[0].pos),end=node.pos.outcome();
- const outcome=node.game?.result|| (end?(end.winner==='white'?'1-0':end.winner==='black'?'0-1':'1/2-1/2'):'*');
+ const outcome=node.ending?.score||node.game?.result|| (end?(end.winner==='white'?'1-0':end.winner==='black'?'0-1':'1/2-1/2'):'*');
  const tags=['[Event "Chess Insights"]','[Result "'+outcome+'"]'];
  if(node.game){
    const profile=JSON.parse(localStorage.getItem('chess-insights:insightsUser-lichess')||'null')||
@@ -532,6 +553,7 @@ async function quickScore(target){
  return target.score=quickCache.get(key);
 }
 const broadcast={
+ effect:puzzleEffects(()=>new URLSearchParams(location.search).get('mode')==='puzzles'&&prefs.sounds),
 
  cue,
  async score(target){
@@ -556,7 +578,7 @@ const broadcast={
  attach(game){
    const changed=broadcastGame?.id!==game.id;
    broadcastGame=game;
-   if(changed){orientation='white';window.scrollTo(0,0);cg.redrawAll()}
+   if(changed){lastScore=undefined;orientation='white';window.scrollTo(0,0);cg.redrawAll()}
    if(mode==='analysis')return;
    if(node!==game.node&&$('promote').open&&fen(node.pos)!==fen(game.node.pos))$('promote').close();
    node=game.node;activity.ready=true;
@@ -571,7 +593,11 @@ const broadcast={
    // Replay into a fresh tree so a variation never alters the broadcast.
    const line=path(node);
    node=root(line[0].pos.clone());
-   for(const n of line.slice(1))node=advance(node,parseUci(n.code),'standard');
+   node.score=line[0].score;
+   for(const n of line.slice(1)){
+     node=advance(node,parseUci(n.code),'standard');
+     node.score=n.score;node.ending=n.ending;
+   }
    mode='analysis';$('returnLive').hidden=false;document.querySelector('main aside').scrollTop=0;
    if(move)play(move);else {render();think()}
  },
@@ -609,6 +635,8 @@ if(['puzzles','watch'].includes(section)){
    if(data){
      orientation=data.mine;
      for(const [code,tag] of data.moves){n=advance(n,parseUci(code),'standard');n.tag=tag}
+     const winner=data.result==='Win'?data.mine:data.result==='Loss'?opposite(data.mine):null;
+     if(winner||data.result==='Draw')n.ending={score:winner?(winner==='white'?'1-0':'0-1'):'1/2-1/2'};
      n=path(n)[data.ply];
    }
    enter('analysis',n,'standard');
