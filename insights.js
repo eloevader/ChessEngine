@@ -152,7 +152,7 @@
       const analyze=el('a','Analyze');
       analyze.href='./#analysis';
       analyze.onclick=()=>{
-        sessionStorage.setItem('reviewGame',JSON.stringify({start:g.moves[0].fen,mine:g.mine,ply:m.ply,moves:g.moves.map(v=>[v.lan,v.tag])}));
+        sessionStorage.setItem('reviewGame',JSON.stringify({start:g.moves[0].fen,result:g.result,mine:g.mine,ply:m.ply,moves:g.moves.map(v=>[v.lan,v.tag])}));
       };
       meta.append(analyze);
       const url=link(g,m.ply);

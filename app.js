@@ -1,4 +1,39 @@
 (() => {
+  // effects.js
+  function puzzleEffects(enabled) {
+    let context;
+    function unlock() {
+      if (!enabled() || !window.AudioContext) return;
+      try {
+        context ??= new AudioContext();
+        if (context.state === "suspended") context.resume().catch(() => {
+        });
+      } catch {
+      }
+    }
+    for (const event of ["pointerdown", "keydown"]) window.addEventListener(event, unlock, { capture: true, passive: true });
+    return (kind) => {
+      if (!enabled()) return;
+      unlock();
+      if (!context) return;
+      const [start, end, duration, type] = {
+        success: [530, 1120, 0.19, "sine"],
+        wrong: [230, 105, 0.22, "triangle"],
+        timeout: [840, 185, 0.68, "sine"]
+      }[kind];
+      const t = context.currentTime, osc = context.createOscillator(), gain = context.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(start, t);
+      osc.frequency.exponentialRampToValueAtTime(end, t + duration);
+      gain.gain.setValueAtTime(0, t);
+      gain.gain.linearRampToValueAtTime(0.15, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(1e-4, t + duration);
+      osc.connect(gain).connect(context.destination);
+      osc.start(t);
+      osc.stop(t + duration);
+    };
+  }
+
   // node_modules/@badrap/result/dist/mjs/index.mjs
   var _Result = class {
     unwrap(ok, err) {
@@ -2776,6 +2811,7 @@
     let node2 = root(first);
     for (const { san } of game.moves.mainline()) node2 = advance(node2, parseSan(node2.pos, san), variant2);
     if (!node2.ply) throw Error("No legal moves found.");
+    recordEnding(node2, game.headers);
     return { node: node2, variant: variant2 };
   }
   function path(node2) {
@@ -2818,6 +2854,26 @@
     }
     p.turn = opposite(color);
     return p;
+  }
+  function recordEnding(node2, headers) {
+    const score = headers.get("Result");
+    if (["1-0", "0-1", "1/2-1/2"].includes(score)) node2.ending = { score, reason: headers.get("Termination") || "" };
+  }
+  function gameResult(node2) {
+    const actual = outcome(node2);
+    const declared = node2.ending;
+    if (!actual && !declared) return;
+    const score = actual ? actual.startsWith("white") ? "1-0" : actual.startsWith("black") ? "0-1" : "1/2-1/2" : declared.score;
+    const winner = score === "1-0" ? "white" : score === "0-1" ? "black" : null;
+    const reason = actual || declared.reason || "";
+    const detail = /checkmate/i.test(reason) ? "Checkmate" : /insufficient/i.test(reason) ? "Insufficient material" : /stalemate/i.test(reason) ? "Stalemate" : /repetition/i.test(reason) ? "Repetition" : /fifty|50.move/i.test(reason) ? "50-move rule" : /resign/i.test(reason) ? "Resignation" : /time|flag/i.test(reason) ? "Time up" : /agreement/i.test(reason) ? "Agreement" : "";
+    const title = [score, winner ? winner === "white" ? "White wins" : "Black wins" : "Draw", detail].filter(Boolean).join(" \xB7 ");
+    const marks = ["white", "black"].map((side2) => ({
+      square: node2.pos.board.kingOf(side2),
+      kind: !winner ? "draw" : winner === side2 ? "won" : "lost",
+      icon: !winner ? "\xBD" : winner === side2 ? "\u265B" : detail === "Checkmate" ? "#" : detail === "Time up" ? "\u25F7" : "\u2691"
+    }));
+    return { title, marks, score };
   }
 
   // engine.js
@@ -2940,7 +2996,7 @@
     n.time = {};
     for (const item of game.g.moves.mainline()) {
       const m = parseSan(n.pos, item.san);
-      if (!m) break;
+      if (!m) return game.nodes = path(n);
       const side2 = n.pos.turn;
       n = advance(n, m, "standard");
       n.time = { ...n.parent.time };
@@ -2950,6 +3006,7 @@
         if (seconds != null) n.time[side2] = seconds;
       }
     }
+    recordEnding(n, game.g.headers);
     return game.nodes = path(n);
   }
   var themes = ["wood", "green", "blue", "brown", "plum", "slate"];
@@ -2961,6 +3018,11 @@
       img.alt = "";
       img.src = "insights-art/" + p.color[0] + roleToChar(p.role).toUpperCase() + ".svg";
       square(makeSquare(sq), img);
+    }
+    const end = gameResult(n);
+    if (end) {
+      view.title = end.title;
+      for (const mark2 of end.marks) if (mark2.square != null) square(makeSquare(mark2.square), el("span", "endMark " + mark2.kind, mark2.icon));
     }
     function square(name, piece) {
       const f = name.charCodeAt(0) - 97, r = Number(name[1]) - 1;
@@ -2985,10 +3047,13 @@
     tv.id = "tv";
     document.body.append(tv);
     let birdEval = localStorage.getItem("birdEval") === "on", birdToken = 0, retryAt = 0;
-    function birdMeter(n) {
+    const birdScores = /* @__PURE__ */ new Map();
+    function birdMeter(n, key) {
       const bar = el("span", "birdMeter"), fill = el("i");
       bar.append(fill);
       function paint(score) {
+        if (score) birdScores.set(key, score);
+        else score = birdScores.get(key);
         const pct = score?.mate != null ? score.mate > 0 ? 100 : 0 : 100 / (1 + Math.exp(-368208e-8 * (score?.cp || 0)));
         fill.style.height = pct + "%";
         bar.title = !score ? "Evaluating\u2026" : score.mate != null ? "M" + score.mate : (score.cp / 100).toFixed(2);
@@ -3125,6 +3190,7 @@
       busy = false;
       cache2.clear();
       lastSeen.clear();
+      birdScores.clear();
       query = "";
       tab = "Games";
       current2 = null;
@@ -3410,9 +3476,9 @@
       }
       const surface = el("div", "birdSurface");
       surface.append(board(n, color, flip));
-      if (birdEval) surface.append(birdMeter(n));
+      if (birdEval) surface.append(birdMeter(n, round.id + ":" + g.id));
       box.append(strip(flip ? "white" : "black"), surface, strip(flip ? "black" : "white"));
-      const played = el("small", "", (n.san ? n.number + " " + n.san : "Starting position") + " \xB7 " + (index !== null ? "Replay" : g.result === "*" ? "Following" : g.result));
+      const played = el("small", "", gameResult(n)?.title || (n.san ? n.number + " " + n.san : "Starting position") + " \xB7 " + (index !== null ? "Replay" : g.result === "*" ? "Following" : g.result));
       if (current2) played.id = "played";
       box.append(played);
       return box;
@@ -3567,7 +3633,7 @@
     area.oninput = () => current2().node.note = area.value;
     function save(id, name, chapter) {
       const { node: node2, variant: variant2, orientation: orientation2 } = current2(), first = path(node2)[0];
-      const encode = (n) => ({ move: n.code, note: n.note, here: n === node2, preferred: n.preferred?.code, children: n.children.map(encode) });
+      const encode = (n) => ({ move: n.code, ending: n.ending, note: n.note, here: n === node2, preferred: n.preferred?.code, children: n.children.map(encode) });
       const item = { id, name, chapter, variant: variant2, orientation: orientation2, start: fen(first.pos), tree: encode(first) };
       try {
         write([item, ...read().filter((x) => x.id !== id)]);
@@ -3589,6 +3655,7 @@
       function walk(n, data) {
         if (data.here) selected = n;
         n.note = data.note;
+        n.ending = data.ending;
         for (const c of data.children) {
           const child = advance(n, parseUci(c.move), item.variant);
           if (c.move === data.preferred) n.preferred = child;
@@ -3650,13 +3717,14 @@
     return state;
   }
   function puzzles(panel, state, show, cue2, review2) {
-    let puzzleId, reviewing = false;
+    let puzzleId, reviewing = false, finished = false;
     const badge = el2("div", "");
     badge.id = "puzzleResult";
     badge.hidden = true;
     badge.setAttribute("role", "status");
     $2("stage").insertBefore(badge, $2("stage").querySelector(".tools"));
     function feedback(correct, text) {
+      review2.effect(correct ? "success" : "wrong");
       const mark2 = correct ? "\u2713" : "\u2715";
       badge.className = correct ? "correct" : "wrong";
       badge.hidden = false;
@@ -3692,6 +3760,7 @@
     state.start = menu;
     function start(key) {
       clear();
+      finished = false;
       kind = key;
       score = misses = end = 0;
       deck = [];
@@ -3702,16 +3771,25 @@
       next();
     }
     function finish(reason) {
+      if (finished) return;
+      finished = true;
+      const expired = Date.now() >= end;
+      if (expired) review2.effect("timeout");
+      $2("runScore").classList.add("rushComplete");
+      badge.hidden = false;
+      badge.className = "rushComplete";
+      badge.textContent = "Rush complete \xB7 " + score + " solved";
       ++version;
       clearInterval(interval);
       state.ready = false;
       if (n) show(n);
       $2("actions").hidden = false;
       $2("promote").close();
-      $2("status").textContent = reason;
+      $2("status").textContent = expired ? "Time is up." : reason;
       $2("actions").replaceChildren(button2("Play again", () => start(kind)));
     }
     function update() {
+      if (finished) return false;
       const secs = Math.max(0, Math.ceil((end - Date.now()) / 1e3));
       $2("runScore").textContent = score + " solved" + (end ? " \xB7 " + misses + "/3 misses \xB7 " + Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0") : "");
       if (end && !secs) {
@@ -3780,7 +3858,6 @@
           version++;
           state.ready = false;
           reviewing = true;
-          cue2(played.san);
           $2("status").textContent = played.san + " was incorrect. Explore the position or step back to try another line.";
           $2("actions").replaceChildren(button2("Before mistake", () => review2.puzzle(n)), button2(kind === "daily" ? "Retry puzzle" : "New streak", () => start(kind)));
           review2.puzzle(played);
@@ -3789,7 +3866,7 @@
         show(n);
         if (misses === 3 && end) {
           update();
-          finish("Run over. The move was " + makeSan(n.pos, parseUci(steps[index])));
+          finish("Three misses. The move was " + makeSan(n.pos, parseUci(steps[index])));
           return;
         }
         $2("status").textContent = end ? "Miss \xB7 next puzzle" : "Try another move.";
@@ -3806,12 +3883,11 @@
       n = played;
       index++;
       state.ready = false;
-      cue2(n.san);
       show(n);
       const id = version;
       if (index >= steps.length || n.pos.isCheckmate()) {
         score++;
-        update();
+        if (!update()) return;
         feedback(true, "Puzzle completed");
         if (kind === "daily") localStorage.setItem("solvedDaily", puzzleId);
         $2("status").textContent = "Solved!";
@@ -3824,6 +3900,7 @@
           }, 850);
         } else $2("actions").append(button2("Next puzzle", kind === "daily" ? () => start("practice") : next));
       } else {
+        cue2(n.san);
         $2("actions").hidden = true;
         setTimeout(() => {
           if (id !== version) return;
@@ -4029,6 +4106,18 @@
     onMove(from, to, m.promotion);
     return true;
   });
+  function drawResult() {
+    const status = $3("gameResult");
+    const end = mode === "setup" || mode === "extra" && !broadcastGame ? null : gameResult(node);
+    status.hidden = !end;
+    status.textContent = end?.title || "";
+    $3("variant").hidden = !!end;
+    if (!end) return;
+    for (const mark2 of end.marks) {
+      if (mark2.square == null) continue;
+      pieceMark(makeSquare(mark2.square), "endMark " + mark2.kind, mark2.icon).title = end.title;
+    }
+  }
   function draw() {
     keys.form.hidden = mode === "setup" || !!result || mode === "extra" && !activity?.ready;
     const board2 = $3("board"), p = node.pos, waiting = mode === "play" && p.turn !== mine;
@@ -4048,7 +4137,8 @@
       burst.onanimationend = () => burst.remove();
     }
     animated = node;
-    board2.querySelectorAll(".queued,.origin,.badge").forEach((el3) => el3.remove());
+    board2.querySelectorAll(".queued,.origin,.badge,.endMark").forEach((el3) => el3.remove());
+    drawResult();
     queue.forEach((m, i) => {
       pieceMark(makeSquare(m.from), "origin", "");
       pieceMark(makeSquare(m.to), "queued", String(i + 1));
@@ -4194,10 +4284,10 @@
     for (const [id, c] of [["top", opposite(orientation)], ["bottom", orientation]]) {
       const isBot = !analysis && c !== (setup2 ? side === "random" ? "white" : side : mine);
       const name = analysis ? cap(c) : isBot ? bots[opponent][0] : "You";
-      $3(id).innerHTML = avatar(isBot ? opponent : -1) + "<span>" + name + "</span><small>" + (analysis ? node.pos.turn === c ? "To move" : "" : (isBot ? "Level " + (setup2 ? $3("skill").value : level) + " \xB7 " : "") + cap(c)) + "</small>";
+      $3(id).innerHTML = avatar(isBot ? opponent : -1) + "<span>" + name + "</span><small>" + (analysis ? !node.ending && !node.pos.isEnd() && node.pos.turn === c ? "To move" : "" : (isBot ? "Level " + (setup2 ? $3("skill").value : level) + " \xB7 " : "") + cap(c)) + "</small>";
     }
     $3("context").textContent = analysis ? "POSITION ANALYSIS" : "COMPUTER GAME";
-    $3("turn").textContent = mode === "play" && result ? cap(result) : outcome(node) ? cap(outcome(node)) : analysis ? cap(node.pos.turn) + " to move" : node.pos.turn === mine ? "Your move" : bots[opponent][0] + " is thinking\u2026";
+    $3("turn").textContent = mode === "play" && result ? cap(result) : gameResult(node)?.title || (analysis ? cap(node.pos.turn) + " to move" : node.pos.turn === mine ? "Your move" : bots[opponent][0] + " is thinking\u2026");
     $3("tip").textContent = variant === "960" ? "Castle by moving your king onto its rook." : analysis ? "Play a line or select an engine move. Step back to try a variation." : prefs.premoves ? "Queue moves while the computer thinks. Right-click or tap Clear to cancel." : "Premoves are off.";
     $3("reviewLine").hidden = variant === "960" || !node.parent && !node.children.length;
     $3("comparison").textContent = analysis ? node.comparison || "" : "";
@@ -4241,7 +4331,12 @@
     if (!s) return "\u2014";
     return s.mate != null ? (s.mate < 0 ? "\u2212" : "") + "M" + Math.abs(s.mate) : (s.cp > 0 ? "+" : "") + (s.cp / 100).toFixed(2);
   }
+  var lastScore;
   function meter(s) {
+    const pending2 = s?.cp == null && s?.mate == null;
+    if (pending2) s = lastScore;
+    else lastScore = s;
+    $3("meter").setAttribute("aria-busy", String(pending2));
     const bar = $3("meter"), label = bar.lastElementChild;
     const white = s?.mate != null ? s.mate > 0 ? 1 : 0 : 1 / (1 + Math.exp(-368208e-8 * (s?.cp || 0)));
     bar.firstElementChild.style.height = 100 * white + "%";
@@ -4255,8 +4350,10 @@
   }
   function lines(rows) {
     $3("lines").replaceChildren();
-    meter(rows[0]);
-    node.score = rows[0];
+    if (rows[0]) {
+      meter(rows[0]);
+      node.score = rows[0];
+    }
     for (const row of rows) {
       const copy = node.pos.clone(), moves = [];
       for (const code of row.moves.slice(0, 10)) {
@@ -4433,10 +4530,12 @@
   }
   function remember() {
     node.game = { mine, bot: bots[opponent][0], result: result ? result.startsWith("white") ? "1-0" : result.startsWith("black") ? "0-1" : "1/2-1/2" : "*" };
+    node.ending = result ? { score: node.game.result, reason: result } : void 0;
     resume = { start: fen(path(node)[0].pos), moves: path(node).slice(1).map((n) => n.code), variant, mine, opponent, level, result, clock };
     localStorage.setItem("recentGame", JSON.stringify(resume));
   }
   function enter(next, position2, kind) {
+    if (path(node)[0] !== path(position2)[0]) lastScore = void 0;
     clearBatch();
     epoch++;
     stop();
@@ -4473,6 +4572,7 @@
     if (!resume.result) tick2();
     if (resume.result) {
       result = resume.result;
+      remember();
       epoch++;
       stop();
       render();
@@ -4578,7 +4678,7 @@
   };
   $3("export").onclick = () => {
     const nodes = path(node), initial = fen(nodes[0].pos), end = node.pos.outcome();
-    const outcome2 = node.game?.result || (end ? end.winner === "white" ? "1-0" : end.winner === "black" ? "0-1" : "1/2-1/2" : "*");
+    const outcome2 = node.ending?.score || node.game?.result || (end ? end.winner === "white" ? "1-0" : end.winner === "black" ? "0-1" : "1/2-1/2" : "*");
     const tags = ['[Event "Chess Insights"]', '[Result "' + outcome2 + '"]'];
     if (node.game) {
       const profile = JSON.parse(localStorage.getItem("chess-insights:insightsUser-lichess") || "null") || JSON.parse(localStorage.getItem("chess-insights:insightsUser-chesscom") || "null") || "You";
@@ -4617,6 +4717,7 @@
     return target.score = quickCache.get(key);
   }
   var broadcast = {
+    effect: puzzleEffects(() => new URLSearchParams(location.search).get("mode") === "puzzles" && prefs.sounds),
     cue,
     async score(target) {
       if (mode !== "extra") return;
@@ -4651,6 +4752,7 @@
       const changed = broadcastGame?.id !== game.id;
       broadcastGame = game;
       if (changed) {
+        lastScore = void 0;
         orientation = "white";
         window.scrollTo(0, 0);
         cg.redrawAll();
@@ -4669,7 +4771,12 @@
       if (!broadcastGame || mode !== "extra") return;
       const line = path(node);
       node = root(line[0].pos.clone());
-      for (const n of line.slice(1)) node = advance(node, parseUci(n.code), "standard");
+      node.score = line[0].score;
+      for (const n of line.slice(1)) {
+        node = advance(node, parseUci(n.code), "standard");
+        node.score = n.score;
+        node.ending = n.ending;
+      }
       mode = "analysis";
       $3("returnLive").hidden = false;
       document.querySelector("main aside").scrollTop = 0;
@@ -4733,6 +4840,8 @@
           n = advance(n, parseUci(code), "standard");
           n.tag = tag;
         }
+        const winner = data.result === "Win" ? data.mine : data.result === "Loss" ? opposite(data.mine) : null;
+        if (winner || data.result === "Draw") n.ending = { score: winner ? winner === "white" ? "1-0" : "0-1" : "1/2-1/2" };
         n = path(n)[data.ply];
       }
       enter("analysis", n, "standard");

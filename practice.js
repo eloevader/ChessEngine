@@ -1,4 +1,39 @@
 (() => {
+  // effects.js
+  function puzzleEffects(enabled) {
+    let context;
+    function unlock() {
+      if (!enabled() || !window.AudioContext) return;
+      try {
+        context ??= new AudioContext();
+        if (context.state === "suspended") context.resume().catch(() => {
+        });
+      } catch {
+      }
+    }
+    for (const event of ["pointerdown", "keydown"]) window.addEventListener(event, unlock, { capture: true, passive: true });
+    return (kind) => {
+      if (!enabled()) return;
+      unlock();
+      if (!context) return;
+      const [start, end, duration, type] = {
+        success: [530, 1120, 0.19, "sine"],
+        wrong: [230, 105, 0.22, "triangle"],
+        timeout: [840, 185, 0.68, "sine"]
+      }[kind];
+      const t = context.currentTime, osc = context.createOscillator(), gain = context.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(start, t);
+      osc.frequency.exponentialRampToValueAtTime(end, t + duration);
+      gain.gain.setValueAtTime(0, t);
+      gain.gain.linearRampToValueAtTime(0.15, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(1e-4, t + duration);
+      osc.connect(gain).connect(context.destination);
+      osc.start(t);
+      osc.stop(t + duration);
+    };
+  }
+
   // controls.js
   function keyboard(host, enabled, submit) {
     const form = document.createElement("form");
@@ -69,6 +104,7 @@
   }
 
   // <stdin>
+  var effect = puzzleEffects(() => JSON.parse(localStorage.getItem("boardSettings") || "{}").sounds !== false);
   globalThis.startPractice = function({ board, root, icon, g, m, restart }) {
     const q = (id) => document.getElementById(id);
     const worker = new Worker("stockfish.js"), search = createLocalSearch(worker);
@@ -201,6 +237,7 @@
       if (human && !free && !mate && move.lan !== before.moves[0]) {
         lock();
         incorrect = row;
+        if (!muted) effect("wrong");
         say(move.san + " was not the first choice. Retry from the same position.");
         return;
       }
@@ -213,6 +250,7 @@
       showLine(after);
       if (over) {
         lock();
+        if (!free && !muted) effect("success");
         complete = true;
         say(move.san + " \xB7 " + (mate ? "Checkmate." : "Draw.") + (assisted ? " Assisted." : ""));
       } else if (human) {
@@ -221,6 +259,7 @@
         if (active) await play();
       } else if (!free && steps >= 3) {
         lock();
+        if (!free && !muted) effect("success");
         complete = true;
         say(assisted ? "Line completed with assistance." : "Three correct moves. Puzzle solved!");
       } else say("Stockfish played " + move.san + ". Your move.");
