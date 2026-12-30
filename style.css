@@ -6,7 +6,7 @@ button,select,textarea,input[type=number]{border-radius:9px;border:1px solid var
 button{cursor:pointer;font-size:14px;font-weight:600;touch-action:manipulation}
 button:hover:not(:disabled){border-color:#80ab95;background:#31423c}
 button:disabled{opacity:.4;cursor:default}
-header{border-bottom:1px solid var(--line);background:#161c1b}
+header{position:sticky;top:0;z-index:60;border-bottom:1px solid var(--line);background:#161c1b}
 nav,.brand,.player,.tools,.spread,.choices,.level,#queue,#seedRow,dialog label{display:flex;align-items:center;gap:9px}
 nav{height:66px;max-width:1190px;padding:0 26px;margin:auto;gap:28px}
 a{text-decoration:none;color:var(--muted);font-weight:600}
@@ -133,3 +133,34 @@ aside{padding:15px;border-radius:12px;margin-top:5px}h1{font-size:21px;margin-bo
 #tv .strip time{flex:none}
 
 #tv input[type=checkbox]{width:auto;margin-right:5px}#tv label{font-size:13px;color:var(--muted)}
+
+@media(min-width:791px){
+ main{--boardSize:min(calc(100dvh - 240px),calc(100vw - 430px));grid-template-columns:minmax(0,max(290px,var(--boardSize))) minmax(340px,570px);gap:22px;margin:12px 0 0;padding:0 16px;max-width:none}
+ #stage{position:sticky;top:79px;align-self:start}
+ aside{min-width:0;max-height:calc(100dvh - 92px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+ .watchGame main{grid-template-columns:minmax(0,max(290px,var(--boardSize))) minmax(340px,760px)}
+ .watchGame #surface{position:relative}
+ .watchGame #surface #meter{position:absolute;top:0;bottom:0;left:calc(100% + 4px);width:23px}
+ .watchGame main{column-gap:34px}
+}
+.watchGame #tv{padding:0;margin:0;min-width:0}
+.watchGame #tv h1{font-size:19px}
+.watchGame .hero{margin-top:0;gap:12px}
+.watchGame .cover{width:90px;font-size:24px}
+.watchGame #tabs button{padding:9px 7px;font-size:13px}
+.watchGame .player time{margin-left:auto}
+.watchGame .player .person small{margin-left:0}
+.watchGame .player .person{overflow:hidden}
+.watchGame #list{display:grid;gap:12px}
+.watchGame #played{color:var(--mint)}
+.watchGame .watchSteps{margin:0;gap:6px}
+.watchGame .watchSteps button{flex:auto;padding:8px}
+.relayMoves{display:flex;flex-wrap:wrap;max-height:38vh;overflow:auto;position:relative;background:#111716;border-radius:10px;padding:10px}
+.relayMoves button{width:50%;border:0;background:none;text-align:left}
+.relayMoves button[aria-pressed=true]{background:#365445;color:white}
+.watchGame #workspace:not([hidden])~#tv :is(.watchSteps,.relayMoves,.relayInfo){display:none}
+.watchGame #workspace:not([hidden])~#tv{border-top:1px solid var(--line);padding-top:18px;margin-top:18px}
+.watchGame :is(#new,#from,#load,#reset,#studies){display:none}
+#returnLive{padding:7px 14px;background:var(--mint);color:#112b21;border:none;white-space:nowrap}
+.watchGame #returnLive:not([hidden])+#variant{display:none}
+@media(max-width:790px){.watchGame #tv .hero .cover{width:66px}.watchGame .player .person small{display:none}}

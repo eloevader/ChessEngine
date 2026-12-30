@@ -2,12 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>My Insights · Chess Analyzer</title><link rel="stylesheet" href="chessground.css"><link rel="stylesheet" href="insights.css">
+<title>My Insights · Chess Insights</title><link rel="stylesheet" href="chessground.css"><link rel="stylesheet" href="insights.css">
 <link rel="icon" href="insights-art/wN.svg"><link rel="stylesheet" href="dashboard.css"><style>@media(max-width:620px){.wrap{padding:0 12px}header .wrap{padding-block:12px}nav{gap:8px}#filters{grid-template-columns:repeat(2,minmax(0,1fr))}button{min-height:40px}.row>*{max-width:100%}}</style></head>
 <body>
-<header><div class="wrap"><a class="brand" href="./"><img src="insights-art/wN.svg" alt="" width="34" height="34">Chess Insights</a>
-<nav><a href="./">Play</a><a href="./#analysis">Analyze</a><label class="file-period">File range<select id="filePeriod" aria-describedby="fileHint"></select></label><button id="import">Import PGN or backup</button><input hidden type="file" accept=".pgn,.json" id="file"><button id="export">Back up</button></nav></div></header>
-<main class="wrap">
+<header><nav><a class="brand" href="./"><img src="insights-art/wN.svg" alt="">Chess Insights</a><a id="playTab" href="./#play">Play</a><a id="analysisTab" href="./#analysis">Analyze</a><a href="./?mode=puzzles">Puzzles</a><a href="./?mode=studies">Studies</a><a href="./?mode=watch">Watch</a><a href="insights.html" class="active" aria-current="page">Insights</a><a href="#accounts" aria-label="Player profiles" title="Player profiles">⚙</a></nav></header><main class="wrap"><div class="importBar"><label class="file-period">File range<select id="filePeriod" aria-describedby="fileHint"></select></label><button id="import">Import PGN or backup</button><input hidden type="file" accept=".pgn,.json" id="file"><button id="export">Back up</button></div>
 <div class="row"><div><h1>My Insights</h1><div id="intro"></div></div><button id="practice" class="accent">Practice overlooked moves</button></div>
 <details id="accounts"><summary>Player profiles</summary>
 <form id="profile"><label>Lichess username<input id="lichess" autocomplete="off" maxlength="50"></label><label>Chess.com username<input id="chesscom" autocomplete="off" maxlength="50"></label><button class="accent">Save profiles</button></form>

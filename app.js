@@ -2905,18 +2905,28 @@
     return (s >= 3600 ? Math.floor(s / 3600) + ":" : "") + String(Math.floor(s / 60) % 60).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
   }
   function tick() {
-    for (const t of document.querySelectorAll("#tv time[data-end]")) t.textContent = "\u2248 " + clockText((Number(t.dataset.end) - Date.now()) / 1e3);
+    for (const t of document.querySelectorAll("#tv time[data-end],.watchGame #stage time[data-end]")) t.textContent = "\u2248 " + clockText((Number(t.dataset.end) - Date.now()) / 1e3);
   }
-  function watch(request2) {
+  function watch(request2, state, broadcast2) {
+    const main = document.querySelector("main");
+    state.move = (m) => broadcast2.analyze(m);
     document.querySelector("main").hidden = true;
     const tv = el("article");
     tv.id = "tv";
     document.body.append(tv);
     let photos = localStorage.getItem("watchPhotos") !== "off";
     if (location.hostname.endsWith(".github.io") && !localStorage.getItem("watchPhotos")) photos = false;
-    let entries = [], chosen, detail, round, games = [], current2, ply = null, flipped = false;
+    let entries = [], chosen, detail, round, games = [], current2, ply = null;
     let tab = "Games", generation = 0, query = "", limit = 6, seed = 0, refreshed = 0, busy = false;
     let theme = localStorage.getItem("watchTheme") || JSON.parse(localStorage.getItem("boardSettings") || "{}").theme || "wood";
+    function leaveBoard() {
+      if (main.hidden) return;
+      broadcast2.reset();
+      main.hidden = true;
+      document.body.append(tv);
+      document.body.classList.remove("watchGame");
+      window.scrollTo(0, 0);
+    }
     const cache2 = /* @__PURE__ */ new Map(), lastSeen = /* @__PURE__ */ new Map();
     const fetchRound = (id) => request2("broadcast/round/" + encodeURIComponent(id) + ".pgn").then(parse);
     function person(p) {
@@ -2945,6 +2955,7 @@
       return cover;
     }
     function home() {
+      leaveBoard();
       generation++;
       chosen = null;
       busy = false;
@@ -3014,6 +3025,7 @@
       }
     }
     async function open(entry) {
+      leaveBoard();
       const token = ++generation;
       chosen = entry;
       busy = false;
@@ -3110,6 +3122,14 @@
         cache2.set(round.id, games);
         refreshed = Date.now();
         $("sync").textContent = "Updated " + (/* @__PURE__ */ new Date()).toLocaleTimeString();
+        if (broadcast2.analyzing) {
+          const live = games.find((g) => g.id === current2);
+          if (live && $("played")) {
+            const latest = decode(live).at(-1);
+            $("played").textContent = "Latest \xB7 " + (latest.san ? latest.number + " " + latest.san : "Starting position");
+          }
+          return;
+        }
         if (tab !== "Schedule" && tab !== "Standings") {
           const focused = document.activeElement === $("tvBody").querySelector("input");
           const caret = focused ? document.activeElement.selectionStart : 0;
@@ -3127,6 +3147,7 @@
       }
     }
     function render2() {
+      if (!current2) leaveBoard();
       for (const b of $("tabs").children) b.setAttribute("aria-pressed", b.textContent === tab);
       const body = $("tvBody");
       body.replaceChildren();
@@ -3146,6 +3167,7 @@
         const game = games.find((g) => g.id === current2);
         if (game) return single(game, controls, list);
         current2 = null;
+        leaveBoard();
       }
       const filter = el("input");
       filter.type = "search";
@@ -3196,7 +3218,6 @@
     function select(g) {
       current2 = g.id;
       ply = null;
-      flipped = false;
       render2();
     }
     function palette(controls) {
@@ -3216,7 +3237,7 @@
         render2();
       }));
     }
-    function frame(g, index, flip) {
+    function frame(g, index, flip, individual = false) {
       const box = el("div", "frame");
       let nodes;
       try {
@@ -3241,6 +3262,26 @@
         row.append(person(g[side2]), time);
         return row;
       }
+      if (individual) {
+        const following = index === null;
+        const status = following ? g.result === "*" ? "Following" : g.result : "Replay";
+        const follow = () => {
+          broadcast2.reset(true);
+          ply = null;
+          render2();
+          if (!round.finished) refresh(true);
+        };
+        const players = (orientation2) => {
+          for (const [id, side2] of [["top", orientation2 === "white" ? "black" : "white"], ["bottom", orientation2]]) {
+            const row = strip(side2);
+            if (broadcast2.analyzing) row.querySelector("time").remove();
+            $(id).replaceChildren(...row.childNodes);
+          }
+          for (const t of themes) $("board").classList.toggle(t, t === color);
+        };
+        broadcast2.attach({ id: g.id, node: n, players, follow, following, status });
+        return follow;
+      }
       box.append(strip(flip ? "white" : "black"), board(n, color, flip), strip(flip ? "black" : "white"));
       const played = el("small", "", (n.san ? n.number + " " + n.san : "Starting position") + " \xB7 " + (index !== null ? "Replay" : g.result === "*" ? "Following" : g.result));
       if (current2) played.id = "played";
@@ -3253,30 +3294,51 @@
         render2();
       }));
       palette(controls);
-      list.className = "single";
-      list.append(frame(g, ply, flipped));
-      if (!g.nodes) return;
+      try {
+        decode(g);
+      } catch {
+        leaveBoard();
+        list.textContent = "Position unavailable";
+        return;
+      }
+      if (main.hidden) {
+        document.body.classList.add("watchGame");
+        $("extra").hidden = true;
+        document.querySelector("main aside").append(tv);
+        main.hidden = false;
+      }
+      const follow = frame(g, ply, false, true);
       const end = g.nodes.length - 1;
-      const tools = el("div", "tvRow");
+      const at = Math.min(ply ?? end, end), n = g.nodes[at];
+      const played = el("strong", "", (n.san ? n.number + " " + n.san : "Starting position") + " \xB7 " + (ply !== null ? "Replay" : g.result === "*" ? "Following" : g.result));
+      played.id = "played";
+      const tools = el("div", "tvRow watchSteps");
       function step(text, id, index) {
         const b = button(text, () => {
           ply = index;
           render2();
         });
         b.id = id;
+        b.disabled = index === at;
         tools.append(b);
       }
-      step("\u2039 Back", "prevMove", Math.max(0, (ply ?? end) - 1));
-      step("Next \u203A", "step", Math.min(end, (ply ?? end) + 1));
-      step("Follow", "follow", null);
-      tools.append(button("Flip", () => {
-        flipped = !flipped;
-        render2();
-      }), button("Analyze", () => {
-        sessionStorage.setItem("reviewGame", JSON.stringify({ start: fen(g.nodes[0].pos), moves: g.nodes.slice(1).map((n) => [n.code]), ply: Math.min(ply ?? end, end), mine: flipped ? "black" : "white" }));
-        location.assign("./#analysis");
-      }));
-      list.append(tools, el("small", "", "\u2248 Estimated from broadcast clocks. Updates may be delayed."));
+      step("\u2039 Back", "prevMove", Math.max(0, at - 1));
+      step("Next \u203A", "step", Math.min(end, at + 1));
+      const latest = button("Follow", follow);
+      latest.id = "follow";
+      tools.append(latest, button("Analyze", () => broadcast2.analyze()));
+      const moves = el("div", "relayMoves");
+      g.nodes.slice(1).forEach((m, i) => {
+        const b = button((i % 2 === 0 ? m.number + " " : "") + m.san, () => {
+          ply = i + 1;
+          render2();
+        });
+        b.setAttribute("aria-pressed", i + 1 === at);
+        moves.append(b);
+      });
+      list.append(played, tools, moves, el("small", "relayInfo", "Move a piece to explore a variation. \u2248 Clocks are estimates from the broadcast."));
+      const selected = moves.querySelector("[aria-pressed=true]");
+      if (selected) moves.scrollTop = selected.offsetTop - moves.clientHeight / 2;
     }
     function standings() {
       const body = $("tvBody");
@@ -3439,11 +3501,11 @@
     if (!response.ok) throw Error("Feed returned " + response.status);
     return route.endsWith(".pgn") ? response.text() : response.json();
   }
-  function activities(section2, show, cue2) {
+  function activities(section2, show, cue2, broadcast2) {
     const state = { names: { white: "White", black: "Black" }, ready: false };
     const panel = $2("extra");
     document.title = "Chess Insights \xB7 " + (section2 === "watch" ? "Watch" : "Puzzles");
-    if (section2 === "watch") state.start = () => watch(request);
+    if (section2 === "watch") state.start = () => watch(request, state, broadcast2);
     else puzzles(panel, state, show, cue2);
     return state;
   }
@@ -3599,6 +3661,7 @@
   var clock = null;
   var activity;
   var study;
+  var broadcastGame;
   var $3 = (id) => document.getElementById(id);
   var bots = [
     ["Pip", "\u{1F423}", "#f3d292", 1, "Learning the basics"],
@@ -3879,6 +3942,11 @@
   }
   function render() {
     if (mode === "extra") {
+      if (broadcastGame) {
+        broadcastGame.players(orientation);
+        draw();
+        return;
+      }
       if (!activity.names) return;
       for (const [id, c] of [["top", opposite(orientation)], ["bottom", orientation]]) $3(id).textContent = activity.names[c];
       draw();
@@ -3888,7 +3956,7 @@
     const analysis = mode === "analysis", setup2 = mode === "setup";
     document.title = "Chess Insights \xB7 " + (analysis ? "Analyze" : "Play");
     $3("playTab").classList.toggle("active", !analysis);
-    $3("analysisTab").classList.toggle("active", analysis);
+    $3("analysisTab").classList.toggle("active", analysis && !broadcastGame);
     $3("setup").hidden = !setup2;
     $3("workspace").hidden = setup2;
     $3("engine").hidden = $3("analysisTools").hidden = $3("arrows").hidden = $3("meter").hidden = !analysis;
@@ -3912,6 +3980,11 @@
     $3("comparison").textContent = analysis ? node.comparison || "" : "";
     $3("grade").textContent = analysis && prefs.grades && node.tag ? node.san + " \xB7 " + TAG_LABEL[node.tag] : "";
     if (analysis) $3("grade").title = prefs.grades ? node.explanation || "" : "";
+    if (broadcastGame) {
+      broadcastGame.players(orientation);
+      $3("variant").textContent = "Variation";
+      $3("context").textContent = "BROADCAST ANALYSIS";
+    }
     draw();
     showHistory();
     if (mode === "play" && clock) paintClock();
@@ -4295,8 +4368,63 @@
     orientation = o;
     enter("analysis", n, v);
   } });
+  var broadcast = {
+    get analyzing() {
+      return !!broadcastGame && mode === "analysis";
+    },
+    attach(game) {
+      const changed = broadcastGame?.id !== game.id;
+      broadcastGame = game;
+      if (changed) {
+        orientation = "white";
+        window.scrollTo(0, 0);
+        cg.redrawAll();
+      }
+      if (mode === "analysis") return;
+      if (node !== game.node && $3("promote").open) $3("promote").close();
+      node = game.node;
+      activity.ready = true;
+      $3("variant").textContent = game.status;
+      $3("returnLive").hidden = game.following;
+      $3("returnLive").onclick = game.follow;
+      render();
+    },
+    analyze(move) {
+      if (!broadcastGame || mode !== "extra") return;
+      const line = path(node);
+      node = root(line[0].pos.clone());
+      for (const n of line.slice(1)) node = advance(node, parseUci(n.code), "standard");
+      mode = "analysis";
+      $3("returnLive").hidden = false;
+      document.querySelector("main aside").scrollTop = 0;
+      if (move) play(move);
+      else {
+        render();
+        think();
+      }
+    },
+    reset(keepBoard = false) {
+      if (!broadcastGame) return;
+      epoch++;
+      stop();
+      clearBatch();
+      cg.setAutoShapes([]);
+      cg.setShapes([]);
+      cg.cancelMove();
+      if ($3("promote").open) $3("promote").close();
+      $3("workspace").hidden = $3("meter").hidden = $3("returnLive").hidden = true;
+      $3("error").textContent = "";
+      $3("danger").textContent = "";
+      mode = "extra";
+      activity.ready = false;
+      if (!keepBoard) broadcastGame = null;
+      document.querySelector("main aside").scrollTop = 0;
+      document.title = "Chess Insights \xB7 Watch";
+    }
+  };
   var section = new URLSearchParams(location.search).get("mode");
   if (["puzzles", "watch"].includes(section)) {
+    if (section === "watch") document.body.classList.add("watchPage");
     mode = "extra";
     $3("setup").hidden = true;
     $3("extra").hidden = false;
@@ -4311,7 +4439,7 @@
       node = n;
       if (o) orientation = o;
       render();
-    }, cue);
+    }, cue, broadcast);
     activity.start();
   } else if (section === "studies") {
     enter("analysis", root(), "standard");
