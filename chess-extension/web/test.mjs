@@ -97,9 +97,11 @@ try{
  await p.route('https://lichess.org/api/**',async route=>{
    const u=route.request().url();
    const sample={puzzle:{id:'one',rating:1200,solution:['e2e4','e7e5','g1f3'],fen:'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'}};
+   if(u.endsWith('/abcd.pgn'))await new Promise(resolve=>setTimeout(resolve,1200));
+   if(u.endsWith('/second'))return route.fulfill({json:{tour:{name:'Previous stage',id:'second'},rounds:[{name:'Final',id:'stage2',ongoing:true}]}});
    if(u.endsWith('.pgn'))return route.fulfill({body:'[White "Alice"]\n[Black "Bob"]\n\n1. e4 { [%clk 0:03:00] } e5 { [%clk 0:02:59] } *\n\n[White "Eve"]\n[Black "Meg"]\n[Result "1-0"]\n\n1. d4 d5 1-0',contentType:'text/plain'});
    const tour={name:'Open',id:'open'},round={name:'Final',id:'abcd',ongoing:true};
-   await route.fulfill({json:u.endsWith('broadcast/open')?{tour,rounds:[round]}:u.includes('broadcast')?{active:[{tour,round},{tour:{name:'Championship',dates:[Date.now()+600000]},round:{name:'Semifinals',startsAt:Date.now()+600000}}],upcoming:[{tour:{name:'Future'},round:{name:'Open'}}],past:{currentPageResults:[{tour:{name:'Finished'},round:{name:'End'}}]}}:u.includes('batch')?{puzzles:[{game:{pgn:'e4 e5'},puzzle:{id:'test',rating:999,solution:['g1f3']}}]}:sample});
+   await route.fulfill({json:u.endsWith('broadcast/open')?{tour,rounds:[round],group:{name:'Open',tours:[tour,{id:'second',name:'Previous stage'}]}}:u.includes('broadcast')?{active:[{tour,round},{tour:{name:'Championship',dates:[Date.now()+600000]},round:{name:'Semifinals',startsAt:Date.now()+600000}}],upcoming:[{tour:{name:'Future'},round:{name:'Open'}}],past:{currentPageResults:[{tour:{name:'Finished'},round:{name:'End'}}]}}:u.includes('batch')?{puzzles:[{game:{pgn:'e4 e5'},puzzle:{id:'test',rating:999,solution:['g1f3']}}]}:sample});
  });
  await p.goto(base+'?mode=puzzles');await p.click('text=Daily puzzle');await p.waitForSelector('#actions button');
  await move('e2e4');await p.waitForSelector('text=Keep going');await move('g1f3');await p.waitForSelector('text=Solved!');
@@ -112,7 +114,7 @@ try{
  assert.doesNotMatch(await sections.nth(0).locator('.event').filter({hasText:'Championship'}).textContent(),/LIVE/);
  assert.match(await sections.nth(1).textContent(),/Future/);
  assert.match(await sections.nth(2).textContent(),/Finished/);
- await p.locator('.event').filter({hasText:'Open'}).first().click();await p.waitForSelector('.match');await p.click('text=Bird’s view');
+ await p.locator('.event').filter({hasText:'Open'}).first().click();await p.selectOption('#stagePicker','second');await p.waitForSelector('.match');await p.click('text=Bird’s view');
  await p.waitForSelector('.running');assert.equal(await p.locator('.tvBoard').count(),2);
  await p.click('text=Shuffle colors');await p.locator('.mini').first().click();assert.match(await p.textContent('#played'),/e5/);
  await click('prevMove');assert.match(await p.textContent('#played'),/e4/);await click('follow');assert.match(await p.textContent('#played'),/e5/);

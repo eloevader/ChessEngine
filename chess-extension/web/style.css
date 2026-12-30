@@ -132,3 +132,4 @@ aside{padding:15px;border-radius:12px;margin-top:5px}h1{font-size:21px;margin-bo
 .cover>img,.portrait img{background:var(--card)}
 #tv .strip time{flex:none}
 
+#tv input[type=checkbox]{width:auto;margin-right:5px}#tv label{font-size:13px;color:var(--muted)}

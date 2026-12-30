@@ -69,6 +69,8 @@ function tick(){
 export function watch(request){
  document.querySelector('main').hidden=true;
  const tv=el('article');tv.id='tv';document.body.append(tv);
+ let photos=localStorage.getItem('watchPhotos')!=='off';
+ if(location.hostname.endsWith('.github.io')&&!localStorage.getItem('watchPhotos'))photos=false;
  let entries=[],chosen,detail,round,games=[],current,ply=null,flipped=false;
  let tab='Games',generation=0,query='',limit=6,seed=0,refreshed=0,busy=false;
  let theme=localStorage.getItem('watchTheme')||JSON.parse(localStorage.getItem('boardSettings')||'{}').theme||'wood';
@@ -76,7 +78,7 @@ export function watch(request){
  const fetchRound=id=>request('broadcast/round/'+encodeURIComponent(id)+'.pgn').then(parse);
  function person(p){
    const row=el('span','person'),avatar=el('span','portrait',p.name.charAt(0));
-   const pic=detail.photos?.[p.id];if(pic?.small)avatar.append(photo(pic.small,pic.credit));
+   const pic=detail.photos?.[p.id];if(photos&&pic?.small)avatar.append(photo(pic.small,pic.credit));
    row.append(avatar);
    if(p.title)row.append(el('b','',p.title));
    row.append(el('strong','',p.name));
@@ -92,11 +94,14 @@ export function watch(request){
      const image=el('img');image.alt='';image.src='insights-art/'+piece+'.svg';art.append(image);
    }
    cover.append(art);
-   if(t.image)cover.append(photo(t.image));return cover;
+   if(photos&&t.image)cover.append(photo(t.image));return cover;
  }
  function home(){
    generation++;chosen=null;busy=false;tv.replaceChildren();
    const heading=el('div','tvRow');heading.append(el('h1','','Watch chess'),button('Refresh',directory),link('Chess.com Events ↗','https://www.chess.com/events'));
+   const label=el('label'),toggle=el('input');toggle.type='checkbox';toggle.checked=photos;
+   toggle.onchange=()=>{photos=toggle.checked;localStorage.setItem('watchPhotos',photos?'on':'off');paint(search.value.toLowerCase())};
+   label.append(toggle,' Event and player photos from Lichess');heading.append(label);
    const search=el('input');search.type='search';search.placeholder='Search events or locations';search.oninput=()=>paint(search.value.toLowerCase());
    const groups=el('div');tv.append(heading,search,groups);
    function paint(term){
@@ -136,7 +141,7 @@ export function watch(request){
    }catch{if(token===generation)tv.replaceChildren(el('p','','Broadcasts unavailable.'),button('Retry',directory))}
  }
  async function open(entry){
-   const token=++generation;chosen=entry;cache.clear();lastSeen.clear();query='';tab='Games';current=null;games=[];refreshed=0;
+   const token=++generation;chosen=entry;busy=false;cache.clear();lastSeen.clear();query='';tab='Games';current=null;games=[];refreshed=0;
    tv.replaceChildren(button('‹ Events',home),el('h2','',entry.tour.name));
    window.scrollTo(0,0);
    let data;
@@ -146,7 +151,7 @@ export function watch(request){
    detail=data||{tour:entry.tour,rounds:[entry.round]};
    const rounds=detail.rounds;
    if(data?.tour)entry={...entry,tour:data.tour};
-   round=rounds.find(r=>r.ongoing)||rounds.find(r=>r.id===entry.round.id)||rounds.find(r=>r.id===detail.defaultRoundId)||rounds.at(-1)||entry.round;
+   round=rounds.find(r=>r.ongoing)||rounds.find(r=>r.id===entry.round.id)||rounds.filter(r=>r.finished).at(-1)||rounds.find(r=>r.id===detail.defaultRoundId)||rounds.at(-1)||entry.round;
    if(!round?.id){tv.append(el('p','','Rounds have not yet been announced.'));return}
    const head=el('div','hero'),info=el('div');
    info.append(el('h1','',entry.tour.name),el('small','',[entry.tour.info?.format,entry.tour.info?.tc,entry.tour.info?.location].filter(Boolean).join(' · ')));

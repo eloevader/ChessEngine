@@ -21,7 +21,10 @@ for(const name of ['insights','practice','insights-store','history-panel','histo
       };
       meta.append(analyze);
       const url=link(g,m.ply);`);
- if(name==='history-runner')js=js.split('if(globalThis.chrome')[0];
+ if(name==='history-runner')js=js.split('if(globalThis.chrome')[0].replace('if(!signal.aborted)s.error=e.message;',`
+    if(!signal.aborted)s.error=e instanceof TypeError||e.message.includes('404')
+      ?'Archive unavailable. Check the username or use Import PGN or backup. You can resume the job later.'
+      :e.message;`);
  write(out+name+'.js',js);
 }
 write(out+'insights-import.js',src('insights-import.js').replace("await crypto.subtle.digest('SHA-256',new TextEncoder().encode(seed))","webHash(seed)"));
