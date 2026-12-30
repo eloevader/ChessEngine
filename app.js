@@ -1,6 +1,6 @@
 (() => {
   // effects.js
-  function puzzleEffects(enabled) {
+  function boardEffects(enabled) {
     let context;
     function unlock() {
       if (!enabled() || !window.AudioContext) return;
@@ -17,6 +17,7 @@
       unlock();
       if (!context) return;
       const [start, end, duration, type] = {
+        premove: [920, 290, 0.067, "triangle"],
         success: [530, 1120, 0.19, "sine"],
         wrong: [230, 105, 0.22, "triangle"],
         timeout: [840, 185, 0.68, "sine"]
@@ -2828,7 +2829,7 @@
     let count = 0;
     for (let n = node2; n; n = n.parent) if (key(n) === target && ++count === 3) return "Draw \xB7 repetition";
   }
-  function premoveDests(p, color) {
+  function premoveDests(p, color, variant2 = "standard") {
     const map = /* @__PURE__ */ new Map();
     for (const from of p.board[color]) {
       const piece = p.board.get(from);
@@ -2839,8 +2840,12 @@
         if (from >> 3 === (d > 0 ? 1 : 6)) options.add(from + d * 2);
       }
       const dest = [...options].filter((to) => to >= 0 && to < 64 && !p.board[color].has(to));
-      if (piece.role === "king") {
-        for (const rook of Object.values(p.castles.rook[color])) if (rook != null && p.board.rook.has(rook)) dest.push(rook);
+      if (piece.role === "king") for (const side2 of ["a", "h"]) {
+        const rook = p.castles.rook[color][side2];
+        if (rook == null || !p.board[color].has(rook) || !p.board.rook.has(rook)) continue;
+        if (p.castles.path[color][side2].intersects(p.board.occupied)) continue;
+        dest.push(rook);
+        if (variant2 !== "960") dest.push(kingCastlesTo(color, side2));
       }
       map.set(makeSquare(from), dest.map(makeSquare));
     }
@@ -2848,12 +2853,15 @@
   }
   function projected(pos, queue2, color) {
     const p = pos.clone();
+    let valid = 0;
     for (const move of queue2) {
+      if (!p.board[color].has(move.from)) break;
       p.turn = color;
       p.play(move);
+      valid++;
     }
     p.turn = opposite(color);
-    return p;
+    return { position: p, valid };
   }
   function recordEnding(node2, headers) {
     const score = headers.get("Result");
@@ -3951,6 +3959,7 @@
   var shown;
   var cache = /* @__PURE__ */ new Map();
   var batchToken = 0;
+  var effect = boardEffects(() => prefs.sounds && (mode === "play" || section === "puzzles"));
   var audio = Object.fromEntries(["Move", "Capture", "Castle", "Check", "Checkmate"].map((name) => [name, new Audio("insights-sounds/" + name + ".mp3")]));
   function cue(san) {
     if (!prefs.sounds) return;
@@ -4101,7 +4110,7 @@
     const m = parseUci(code.toLowerCase()) || parseSan(p, code) || parseSan(p, code.replace(/^[kqrbn]/, (c) => c.toUpperCase()));
     if (!m || m.from == null || p.board.get(m.from)?.color !== p.turn) return false;
     const from = makeSquare(m.from), to = makeSquare(m.to);
-    if (waiting ? !premoveDests(p, mine).get(from)?.includes(to) : !p.isLegal(m) && !(p.board.get(m.from).role === "pawn" && p.isLegal({ ...m, promotion: "queen" }))) return false;
+    if (waiting ? !premoveDests(p, mine, variant).get(from)?.includes(to) : !p.isLegal(m) && !(p.board.get(m.from).role === "pawn" && p.isLegal({ ...m, promotion: "queen" }))) return false;
     if (m.promotion && (!["queen", "knight", "bishop", "rook"].includes(m.promotion) || p.board.get(m.from).role !== "pawn" || m.to >= 8 && m.to < 56)) return false;
     onMove(from, to, m.promotion);
     return true;
@@ -4122,7 +4131,12 @@
     keys.form.hidden = mode === "setup" || !!result || mode === "extra" && !activity?.ready;
     const board2 = $3("board"), p = node.pos, waiting = mode === "play" && p.turn !== mine;
     const enabled = mode === "extra" ? activity.ready : mode !== "setup" && !result && (!waiting || prefs.premoves);
-    shown = waiting ? projected(p, queue, mine) : p;
+    shown = p;
+    if (waiting && queue.length) {
+      const preview2 = projected(p, queue, mine);
+      shown = preview2.position;
+      queue.length = preview2.valid;
+    }
     const turn = waiting ? mine : p.turn;
     cg.set({
       fen: fen(shown),
@@ -4130,7 +4144,7 @@
       turnColor: turn,
       lastMove: node.last,
       check: !queue.length && p.isCheck() ? p.turn : false,
-      movable: { free: false, color: enabled ? turn : void 0, dests: !enabled ? /* @__PURE__ */ new Map() : waiting ? premoveDests(shown, mine) : chessgroundDests(p, { chess960: variant === "960" }) }
+      movable: { free: false, color: enabled ? turn : void 0, dests: !enabled ? /* @__PURE__ */ new Map() : waiting ? premoveDests(shown, mine, variant) : chessgroundDests(p, { chess960: variant === "960" }) }
     });
     if (animated !== node && prefs.animation === "arcade" && node.last) {
       const burst = pieceMark(node.last[1], "pulse", "");
@@ -4139,10 +4153,12 @@
     animated = node;
     board2.querySelectorAll(".queued,.origin,.badge,.endMark").forEach((el3) => el3.remove());
     drawResult();
-    queue.forEach((m, i) => {
-      pieceMark(makeSquare(m.from), "origin", "");
-      pieceMark(makeSquare(m.to), "queued", String(i + 1));
-    });
+    const highlights = /* @__PURE__ */ new Map();
+    for (const m of queue) {
+      if (!highlights.has(m.from)) highlights.set(m.from, "origin");
+      highlights.set(m.to, "queued");
+    }
+    for (const [square, type] of highlights) pieceMark(makeSquare(square), type, "");
     $3("queue").hidden = !queue.length;
     $3("queue").firstElementChild.textContent = queue.length + " queued \xB7 " + queue.map((m) => makeSquare(m.to)).join(" \u2192 ");
     if (mode === "analysis" && prefs.grades && node.tag && node.last) {
@@ -4160,7 +4176,10 @@
     const submit = (promotion) => {
       if (promotion) m.promotion = promotion;
       if (queued) {
-        if (prefs.premoves && queue.length < 10) queue.push(m);
+        if (prefs.premoves && queue.length < 10 && piece.color === mine) {
+          queue.push(m);
+          effect("premove");
+        }
         draw();
       } else if (node.pos.isLegal(m)) play(m);
       else draw();
@@ -4307,7 +4326,7 @@
     showHistory();
     if (mode === "play" && clock) paintClock();
   }
-  function play(move) {
+  function play(move, executing = false) {
     if (mode === "extra") return activity.move(move);
     if (mode === "play" && clock) {
       if (tick2()) return;
@@ -4318,10 +4337,25 @@
     const parent = node;
     node = advance(node, move, variant);
     parent.preferred = node;
-    cue(node.san);
+    if (executing) {
+      const played = node;
+      setTimeout(() => {
+        if (mode === "play" && node === played) cue(played.san);
+      }, 85);
+    } else cue(node.san);
     if (mode === "play") {
       result = outcome(node) || "";
       if (result) queue = [];
+      if (node.pos.turn === mine && queue.length) {
+        const next = queue.shift();
+        if (node.pos.isLegal(next)) return play(next, true);
+        queue = [];
+        cg.cancelMove();
+        remember();
+        render();
+        $3("tip").textContent = "Queue cleared. The next move became illegal.";
+        return;
+      }
       remember();
     }
     render();
@@ -4502,18 +4536,7 @@
         return;
       }
       if (mode !== "play" || result) return;
-      if (node.pos.turn === mine) {
-        if (queue.length) {
-          const move = queue.shift();
-          if (!node.pos.isLegal(move)) {
-            cancel();
-            $3("tip").textContent = "Queue cleared. The next move became illegal.";
-            return;
-          }
-          play(move);
-        }
-        return;
-      }
+      if (node.pos.turn === mine) return;
       const start = performance.now();
       const answer = await search(fen(node.pos), variant, { ms: 70 + level * level * 6, skill: Math.round((level - 1) * 20 / 9), multi: level <= 4 ? 4 : 1 });
       await new Promise((r) => setTimeout(r, Math.max(0, (queue.length ? 260 : 1150) - (performance.now() - start))));
@@ -4717,7 +4740,7 @@
     return target.score = quickCache.get(key);
   }
   var broadcast = {
-    effect: puzzleEffects(() => new URLSearchParams(location.search).get("mode") === "puzzles" && prefs.sounds),
+    effect,
     cue,
     async score(target) {
       if (mode !== "extra") return;

@@ -1,6 +1,6 @@
 (() => {
   // effects.js
-  function puzzleEffects(enabled) {
+  function boardEffects(enabled) {
     let context;
     function unlock() {
       if (!enabled() || !window.AudioContext) return;
@@ -17,6 +17,7 @@
       unlock();
       if (!context) return;
       const [start, end, duration, type] = {
+        premove: [920, 290, 0.067, "triangle"],
         success: [530, 1120, 0.19, "sine"],
         wrong: [230, 105, 0.22, "triangle"],
         timeout: [840, 185, 0.68, "sine"]
@@ -104,7 +105,7 @@
   }
 
   // <stdin>
-  var effect = puzzleEffects(() => JSON.parse(localStorage.getItem("boardSettings") || "{}").sounds !== false);
+  var effect = boardEffects(() => JSON.parse(localStorage.getItem("boardSettings") || "{}").sounds !== false);
   globalThis.startPractice = function({ board, root, icon, g, m, restart }) {
     const q = (id) => document.getElementById(id);
     const worker = new Worker("stockfish.js"), search = createLocalSearch(worker);
