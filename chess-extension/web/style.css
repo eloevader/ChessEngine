@@ -23,7 +23,6 @@ main{display:grid;grid-template-columns:minmax(0,1fr) minmax(340px,395px);gap:32
 #board coords{font:700 clamp(10px,2cqw,16px)/1 system-ui;color:white;text-shadow:0 1px 3px #000;z-index:5}
 #board coords.ranks{top:0;left:3px}#board coords.ranks coord{transform:translateY(3px)}
 #board coords.files{bottom:3px;left:-3px;text-align:right;height:auto;text-transform:lowercase}
-#board .queued{position:absolute;background:#d93341aa;z-index:1;pointer-events:none;width:12.5%;height:12.5%;padding:3px;font-weight:800;text-shadow:0 1px 2px #000}
 #board .badge{position:absolute;z-index:10;display:grid;place-items:center;width:5%;height:5%;border-radius:50%;pointer-events:none}
 #meter{width:25px;flex:none;background:#333b39;position:relative;overflow:hidden;border-radius:4px}#meter div{background:white;height:50%;position:absolute;bottom:0;width:100%;transition:height .35s}
 #meter b{position:absolute;width:100%;text-align:center;font-size:11px;top:4px;color:#fff}
@@ -176,7 +175,6 @@ cg-board square.current-premove{background:#ff77789c}
 
 #promote h2{font-size:15px;margin-bottom:9px}
 #board .origin,#board .queued{position:absolute;pointer-events:none;width:12.5%;height:12.5%;z-index:1;background:#ff737890}
-#board .queued{display:flex;justify-content:flex-end;align-items:flex-start;color:white;font-size:clamp(11px,2.7cqw,19px)}
 #puzzleResult{position:absolute;top:49px;left:50%;transform:translate(-50%,-25%);border-radius:99px;padding:7px 17px;font-weight:bold;box-shadow:0 2px 8px #0006;white-space:nowrap;z-index:11;pointer-events:none}
 .correct{color:#112c22;background:#9ceaba}.wrong{background:#ffa297;color:#3b100d}
 #attempts{display:flex;overflow-x:auto;gap:6px}#attempts:empty{display:none}#attempts span{padding:3px 7px;font-weight:bold;border-radius:50%}

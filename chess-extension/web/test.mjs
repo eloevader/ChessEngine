@@ -1,6 +1,6 @@
 import {chromium} from 'playwright-core';
 import assert from 'node:assert/strict';
-import {initial960,position,fen,root,advance,load} from './game.js';
+import {initial960,position,fen,root,advance,load,projected,premoveDests} from './game.js';
 import {parseUci} from 'chessops/util';
 import {spawn} from 'node:child_process';
 const ranks=new Set();
@@ -17,6 +17,16 @@ for(const [rank,uci,expected] of [['RK1R4','b1d1','R4RK1'],['R5KR','g1h1','R4RK1
  const node=root(position('4k3/8/8/8/8/8/8/'+rank+' w KQ - 0 1'));
  assert.equal(fen(advance(node,parseUci(uci),'960').pos).split('/').at(-1).split(' ')[0],expected);
 }
+const castle=position('4k3/8/8/8/8/8/8/R3K2R b KQ - 0 1');
+assert(premoveDests(castle,'white').get('e1').includes('g1'));
+assert(!premoveDests(root().pos,'white').get('e1').includes('h1'));
+const sequence=projected(castle,['e1g1','f1f5','a1a2'].map(parseUci),'white');
+assert.equal(sequence.valid,3);
+assert.equal(sequence.position.board.get(37).role,'rook');
+assert.equal(castle.board.get(4).role,'king');
+const captured=projected(position('4k3/8/8/8/8/8/8/n3K2R b K - 0 1'),[parseUci('a1a2')],'white');
+assert.equal(captured.valid,0);
+assert.equal(captured.position.board.get(0).color,'black');
 console.log('960 arrangements and castling passed');
 const server=spawn(process.execPath,['serve.mjs'],{env:{...process.env,PORT: '4813'},windowsHide:true});
 await new Promise((resolve,reject)=>{server.stdout.once('data',resolve);server.on('error',reject);server.once('exit',()=>reject(Error('server exited')))});
@@ -34,6 +44,18 @@ try{
  const ramp=AudioParam.prototype.exponentialRampToValueAtTime;
  AudioParam.prototype.exponentialRampToValueAtTime=function(v,t){if(v>1)effects.push(v);return ramp.call(this,v,t)};
  window.cues=[];const original=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(){window.cues.push(this.src);return original.call(this)}});
+ await p.route('**/chessground.js',async route=>{
+   const response=await route.fetch();
+   await route.fulfill({response,body:(await response.text())+`
+     window.drawn=[];
+     const ground=PracticeBoard.Chessground;
+     window.PracticeBoard={Chessground(...args){
+       const api=ground(...args),set=api.set;
+       api.set=config=>{if(config.fen)window.drawn.push(config.fen);return set(config)};
+       return api;
+     }};
+   `});
+ });
  await p.goto(base);
  async function typeMove(code){await p.keyboard.type(code);await p.keyboard.press('Enter')}
  assert(await p.locator('#meter').isVisible());
@@ -47,7 +69,17 @@ try{
  await p.click('#bots button:last-child');await click('start');assert(await p.locator('#meter').isHidden());await typeMove('e4');await typeMove('g1f3');await move('b1c3');
  console.log('queued',await p.textContent('#history'),await p.textContent('#queue'),await p.textContent('#error'));
  assert.equal(await p.locator('.queued').count(),2);
+ assert.deepEqual(await p.locator('.queued').allTextContents(),['','']);
+ assert.deepEqual(await p.evaluate(()=>effects),[290,290]);
+ await p.evaluate(()=>drawn.length=0);
  await p.waitForFunction(()=>document.querySelectorAll('#history button').length>=6);
+ const frames=await p.evaluate(()=>drawn.slice());
+ assert(frames.length>=2);
+ for(const frame of frames){
+   const ranks=frame.split(' ')[0].split('/');
+   assert.equal(ranks[5],'2N2N2','Queued knights must stay on c3 and f3');
+ }
+ assert.equal(await p.locator('.queued').count(),0);
  console.log('played',await p.textContent('#history'));
  await click('analyze');
  await p.waitForSelector('#lines button');

@@ -62,7 +62,7 @@ export function outcome(node){
  const target=key(node);let count=0;
  for(let n=node;n;n=n.parent)if(key(n)===target&&++count===3)return 'Draw · repetition';
 }
-export function premoveDests(p,color){
+export function premoveDests(p,color,variant='standard'){
  const map=new Map();
  for(const from of p.board[color]){
   const piece=p.board.get(from);
@@ -73,18 +73,27 @@ export function premoveDests(p,color){
    if((from>>3)===(d>0?1:6))options.add(from+d*2);
   }
   const dest=[...options].filter(to=>to>=0&&to<64&&!p.board[color].has(to));
-  if(piece.role==='king')for(const rook of Object.values(p.castles.rook[color]))if(rook!=null&&p.board.rook.has(rook))dest.push(rook);
+  if(piece.role==='king')for(const side of ['a','h']){
+    const rook=p.castles.rook[color][side];
+    if(rook==null||!p.board[color].has(rook)||!p.board.rook.has(rook))continue;
+    if(p.castles.path[color][side].intersects(p.board.occupied))continue;
+    dest.push(rook);
+    if(variant!=='960')dest.push(kingCastlesTo(color,side));
+  }
   map.set(makeSquare(from),dest.map(makeSquare));
  }
  return map;
 }
 export function projected(pos,queue,color){
  const p=pos.clone();
+ let valid=0;
  for(const move of queue){
-   p.turn=color;p.play(move);
+   // A reply may have captured the source of a later premove.
+   if(!p.board[color].has(move.from))break;
+   p.turn=color;p.play(move);valid++;
  }
  p.turn=opposite(color);
- return p;
+ return {position:p,valid};
 }
 
 export function recordEnding(node,headers){

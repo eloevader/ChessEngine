@@ -1,4 +1,4 @@
-import {puzzleEffects} from './effects.js';
+import {boardEffects} from './effects.js';
 import {Chess} from 'chessops/chess';
 import {keyboard,promotionIcon,centerPicker,handlePromotion} from './controls.js';
 import {makeSan,parseSan} from 'chessops/san';
@@ -26,6 +26,7 @@ let node=root(),mode='setup',variant='standard',side='white',mine='white',orient
 let queue=[],result='',epoch=0,choice,gameStart=null,resume=null,shown;
 const cache=new Map();
 let batchToken=0;
+const effect=boardEffects(()=>prefs.sounds&&(mode==='play'||section==='puzzles'));
 const audio=Object.fromEntries(['Move','Capture','Castle','Check','Checkmate'].map(name=>[name,new Audio('sounds/'+name+'.mp3')]));
 function cue(san){
  if(!prefs.sounds)return;
@@ -111,7 +112,7 @@ const keys=keyboard($('stage'),()=>mode!=='setup'&&!result&&(mode!=='extra'||act
  const m=parseUci(code.toLowerCase())||parseSan(p,code)||parseSan(p,code.replace(/^[kqrbn]/,c=>c.toUpperCase()));
  if(!m||m.from==null||p.board.get(m.from)?.color!==p.turn)return false;
  const from=makeSquare(m.from),to=makeSquare(m.to);
- if(waiting?!premoveDests(p,mine).get(from)?.includes(to):!p.isLegal(m)&&!(p.board.get(m.from).role==='pawn'&&p.isLegal({...m,promotion:'queen'})))return false;
+ if(waiting?!premoveDests(p,mine,variant).get(from)?.includes(to):!p.isLegal(m)&&!(p.board.get(m.from).role==='pawn'&&p.isLegal({...m,promotion:'queen'})))return false;
  if(m.promotion&&(!['queen','knight','bishop','rook'].includes(m.promotion)||p.board.get(m.from).role!=='pawn'||(m.to>=8&&m.to<56)))return false;
  onMove(from,to,m.promotion);return true;
 });
@@ -131,17 +132,27 @@ function draw(){
  keys.form.hidden=mode==='setup'||!!result||mode==='extra'&&!activity?.ready;
  const board=$('board'),p=node.pos,waiting=mode==='play'&&p.turn!==mine;
  const enabled=mode==='extra'?activity.ready:mode!=='setup'&&!result&&(!waiting||prefs.premoves);
- shown=waiting?projected(p,queue,mine):p;
+ shown=p;
+ if(waiting&&queue.length){
+   const preview=projected(p,queue,mine);
+   shown=preview.position;
+   queue.length=preview.valid;
+ }
  const turn=waiting?mine:p.turn;
  cg.set({fen:fen(shown),orientation,turnColor:turn,lastMove:node.last,check:!queue.length&&p.isCheck()?p.turn:false,
-  movable:{free:false,color:enabled?turn:undefined,dests:!enabled?new Map():waiting?premoveDests(shown,mine):chessgroundDests(p,{chess960:variant==='960'})}});
+  movable:{free:false,color:enabled?turn:undefined,dests:!enabled?new Map():waiting?premoveDests(shown,mine,variant):chessgroundDests(p,{chess960:variant==='960'})}});
  if(animated!==node&&prefs.animation==='arcade'&&node.last){
    const burst=pieceMark(node.last[1],'pulse','');burst.onanimationend=()=>burst.remove();
  }
  animated=node;
  board.querySelectorAll('.queued,.origin,.badge,.endMark').forEach(el=>el.remove());
  drawResult();
- queue.forEach((m,i)=>{pieceMark(makeSquare(m.from),'origin','');pieceMark(makeSquare(m.to),'queued',String(i+1))});
+ const highlights=new Map();
+ for(const m of queue){
+   if(!highlights.has(m.from))highlights.set(m.from,'origin');
+   highlights.set(m.to,'queued');
+ }
+ for(const [square,type] of highlights)pieceMark(makeSquare(square),type,'');
  $('queue').hidden=!queue.length;
  $('queue').firstElementChild.textContent=queue.length+' queued · '+queue.map(m=>makeSquare(m.to)).join(' → ');
  if(mode==='analysis'&&prefs.grades&&node.tag&&node.last){
@@ -158,7 +169,9 @@ function onMove(from,to,promote){
  const submit=promotion=>{
    if(promotion)m.promotion=promotion;
    if(queued){
-     if(prefs.premoves&&queue.length<10)queue.push(m);
+     if(prefs.premoves&&queue.length<10&&piece.color===mine){
+       queue.push(m);effect('premove');
+     }
      draw();
    }else if(node.pos.isLegal(m))play(m);else draw();
  };
@@ -262,7 +275,7 @@ function render(){
  }
  draw();showHistory();if(mode==='play'&&clock)paintClock();
 }
-function play(move){
+function play(move,executing=false){
  if(mode==='extra')return activity.move(move);
  if(mode==='play'&&clock){
    if(tick())return;
@@ -272,10 +285,23 @@ function play(move){
  const parent=node;
  node=advance(node,move,variant);
  parent.preferred=node;
- cue(node.san);
+ // Space the two actual move sounds without delaying the board or clock.
+ if(executing){
+   const played=node;
+   setTimeout(()=>{if(mode==='play'&&node===played)cue(played.san)},85);
+ }else cue(node.san);
  if(mode==='play'){
    result=outcome(node)||'';
    if(result)queue=[];
+   if(node.pos.turn===mine&&queue.length){
+     // Commit the reply and premove in one paint. The intermediate node
+     // remains in history, but would rewind the projected pieces on screen.
+     const next=queue.shift();
+     if(node.pos.isLegal(next))return play(next,true);
+     queue=[];cg.cancelMove();remember();render();
+     $('tip').textContent='Queue cleared. The next move became illegal.';
+     return;
+   }
    remember();
  }
  render();think();
@@ -412,14 +438,7 @@ async function think(){
      return;
    }
    if(mode!=='play'||result)return;
-   if(node.pos.turn===mine){
-     if(queue.length){
-       const move=queue.shift();
-       if(!node.pos.isLegal(move)){cancel();$('tip').textContent='Queue cleared. The next move became illegal.';return}
-       play(move);
-     }
-     return;
-   }
+   if(node.pos.turn===mine)return;
    const start=performance.now();
    const answer=await search(fen(node.pos),variant,{ms:70+level*level*6,skill:Math.round((level-1)*20/9),multi:level<=4?4:1});
    await new Promise(r=>setTimeout(r,Math.max(0,(queue.length?260:1150)-(performance.now()-start))));
@@ -553,7 +572,7 @@ async function quickScore(target){
  return target.score=quickCache.get(key);
 }
 const broadcast={
- effect:puzzleEffects(()=>new URLSearchParams(location.search).get('mode')==='puzzles'&&prefs.sounds),
+ effect,
 
  cue,
  async score(target){

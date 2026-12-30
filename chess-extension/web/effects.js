@@ -1,5 +1,5 @@
 // Unlock on a gesture so a timer can sound even when the board is idle.
-export function puzzleEffects(enabled){
+export function boardEffects(enabled){
  let context;
  function unlock(){
    if(!enabled()||!window.AudioContext)return;
@@ -14,6 +14,7 @@ export function puzzleEffects(enabled){
    unlock();
    if(!context)return;
    const [start,end,duration,type]={
+     premove:[920,290,.067,'triangle'],
      success:[530,1120,.19,'sine'],wrong:[230,105,.22,'triangle'],timeout:[840,185,.68,'sine']
    }[kind];
    const t=context.currentTime,osc=context.createOscillator(),gain=context.createGain();

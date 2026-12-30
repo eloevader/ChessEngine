@@ -46,7 +46,7 @@ for(const name of ['insights','practice','insights-store','history-panel','histo
   window.addEventListener('resize',place);
   document.addEventListener('keydown',promoteKey);
   return ()=>{entry.destroy();window.removeEventListener('scroll',place,true);window.removeEventListener('resize',place);document.removeEventListener('keydown',promoteKey);active=false;`);
-   await build({stdin:{contents:"import {puzzleEffects} from './effects.js';const effect=puzzleEffects(()=>JSON.parse(localStorage.getItem('boardSettings')||'{}').sounds!==false);import {keyboard,centerPicker,promotionIcon,handlePromotion} from './controls.js';\n"+js,resolveDir:process.cwd()},outfile:out+name+'.js',bundle:true,format:'iife',target:'es2021'});
+   await build({stdin:{contents:"import {boardEffects} from './effects.js';const effect=boardEffects(()=>JSON.parse(localStorage.getItem('boardSettings')||'{}').sounds!==false);import {keyboard,centerPicker,promotionIcon,handlePromotion} from './controls.js';\n"+js,resolveDir:process.cwd()},outfile:out+name+'.js',bundle:true,format:'iife',target:'es2021'});
    continue;
  }
  write(out+name+'.js',js);
