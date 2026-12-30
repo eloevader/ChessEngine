@@ -1,14 +1,64 @@
 <!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/ChessEngine/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Chess Analyzer</title>
-    <script type="module" crossorigin src="/ChessEngine/assets/index-Cr7u57hp.js"></script>
-    <link rel="stylesheet" crossorigin href="/ChessEngine/assets/index-eYUMFXG-.css">
-  </head>
-  <body>
-    <div id="root"></div>
-  </body>
-</html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Chess Insights · Play</title><meta name="theme-color" content="#111615">
+<link rel="icon" href="insights-art/wN.svg"><link rel="stylesheet" href="chessground.css"><link rel="stylesheet" href="style.css"></head>
+<body>
+<header><nav><a class="brand" href="./"><img src="insights-art/wN.svg" alt="">Chess Insights</a><a id="playTab" href="#play">Play</a><a id="analysisTab" href="#analysis">Analyze</a><a href="?mode=puzzles">Puzzles</a><a href="?mode=studies">Studies</a><a href="?mode=watch">Watch</a><a href="insights.html">Insights</a><button id="settings" aria-label="Settings" title="Settings">⚙</button></nav></header>
+<main><section id="stage">
+<div class="player" id="top"></div>
+<div id="surface"><div id="board"></div><div id="meter" hidden><div></div><b></b></div></div>
+<div class="player" id="bottom"></div>
+<div class="tools"><button id="flip" title="Flip board">⇅ Flip</button><span id="variant"></span><button id="sound">Sound on</button></div>
+</section>
+<aside><section hidden id="extra"></section>
+<section id="setup">
+<p class="eyebrow">PLAY SOLO</p><h1>Choose an opponent</h1>
+<div id="bots"></div>
+<div class="level"><label for="skill">Difficulty</label><output id="strength"></output></div>
+<input id="skill" type="range" min="1" max="10" value="4">
+<div class="spread"><small>Beginner</small><small>Expert</small></div>
+<fieldset><legend>Variant</legend><div class="choices"><button data-variant="standard" aria-pressed="true">Standard</button><button data-variant="960" aria-pressed="false">Chess960</button></div></fieldset>
+<div id="seedRow" hidden><label>Position <input id="seed" type="number" min="0" max="959" value="518"></label><button id="shuffle">Shuffle</button></div>
+<fieldset><legend>Play as</legend><div class="choices"><button data-side="white" aria-pressed="true">○ White</button><button data-side="random">◐ Random</button><button data-side="black">● Black</button></div></fieldset>
+<label class="spread">Time control<select id="clock"><option value="0">Unlimited</option><option>1+0</option><option>2+1</option><option>3+0</option><option>3+2</option><option>5+0</option><option>5+3</option><option>10+0</option><option>10+5</option><option>15+10</option><option>30+0</option></select></label><button class="primary" id="start">Start game</button><button id="resume" hidden>Resume game</button>
+</section>
+<section id="workspace" hidden>
+<div class="spread"><p id="context" class="eyebrow"></p><button id="new">New game</button></div>
+<h1 id="turn" aria-live="polite"></h1>
+<div id="engine" hidden><div class="spread"><strong>Stockfish 19 Lite</strong><small id="depth"></small></div><div id="lines"></div><small id="danger"></small></div>
+<div id="queue" hidden><span></span><button id="cancel">Clear</button></div>
+<div id="grade"></div><small id="comparison"></small><div id="history"></div><div id="branches"></div>
+<div class="choices" id="arrows"><button id="first" title="First move">|‹</button><button id="back" title="Previous move">‹</button><button id="next" title="Next move">›</button><button id="last" title="Last move">›|</button></div>
+<div class="choices" id="gameTools"><button id="undo">Take back</button><button id="resign">Resign</button><button id="analyze">Analyze</button></div>
+<div id="analysisTools"><button id="studies">Studies · Save or open</button><div id="notes" hidden><strong></strong><textarea rows="2" placeholder="Add a note to this position"></textarea><button>Save chapter</button></div><button id="reviewLine">Review line</button><div class="choices"><button id="load">Load FEN / PGN</button><button id="reset">Start position</button></div>
+<div class="choices"><button id="fen">Show FEN</button><button id="export">Save PGN</button><button id="from">Play here</button></div></div>
+<p id="tip"></p>
+</section>
+<div role="alert" id="error"></div>
+</aside></main>
+<dialog id="library"><div class="spread"><h2>My studies</h2><button id="dismiss">Close</button></div><p>Save the entire tree of variations and notes in this browser.</p><input id="studyName" placeholder="Study name" maxlength="64"><input id="chapter" placeholder="Chapter name" maxlength="64"><button id="saveStudy" class="primary">Save as chapter</button><div id="shelf"></div></dialog><dialog id="preferences"><form method="dialog"><div class="spread"><h2>Board settings</h2><button>Done</button></div>
+<label>Board theme<select id="theme"><option value="wood">Wood 4</option><option value="green">Sage</option><option value="blue">Ocean</option><option value="brown">Walnut</option></select></label>
+<label>Multiple premoves<input type="checkbox" id="premoves"></label>
+<label>Show legal moves<input type="checkbox" id="legal"></label>
+<label>Coordinates<input type="checkbox" id="coords"></label>
+<label>Auto-promote to queen<input type="checkbox" id="queen"></label>
+<label>Animation<select id="animation"><option value="off">None</option><option value="fast">Fast</option><option value="normal">Normal</option><option value="slow">Slow</option><option value="arcade">Arcade</option></select></label>
+<label>Move input<select id="inputMode"><option value="both">Click or drag</option><option value="click">Click only</option><option value="drag">Drag only</option></select></label>
+<label>Highlight last move<input type="checkbox" id="lastMove"></label>
+<label>Highlight check<input type="checkbox" id="check"></label>
+<label>Draw arrows and circles<input type="checkbox" id="drawing"></label>
+<label>Show dragged piece shadow<input type="checkbox" id="ghost"></label>
+<h3>Analysis and review</h3>
+<label>Engine classifications<input type="checkbox" id="grades"></label>
+<label>Evaluation bar<input type="checkbox" id="evalBar"></label>
+<label>Best move arrow<input type="checkbox" id="bestArrow"></label>
+<label>Opponent threat arrow<input type="checkbox" id="threats"></label>
+<label>Move sounds<input type="checkbox" id="sounds"></label>
+<label>Engine lines<select id="multi"><option>1</option><option>2</option><option>3</option></select></label>
+<label>Analysis time<select id="duration"><option value="400">Fast</option><option value="1500">1.5 seconds</option><option value="5000">5 seconds</option></select></label>
+<p><a href="./analyzer.html">Open classic Chess Analyzer ↗</a></p></form></dialog>
+<dialog id="input"><div class="spread"><h2 id="inputTitle">Load position</h2><button id="close">Close</button></div>
+<textarea id="text" placeholder="Paste a FEN or a PGN here" rows="7"></textarea><label id="is960">Chess960 FEN<input type="checkbox" id="custom"></label>
+<p id="message"></p><button class="primary" id="apply">Load</button></dialog>
+<dialog id="promote"><h2>Promote pawn</h2><div class="choices"></div></dialog>
+<script src="chessground.js"></script><script src="rules.js"></script><script src="book.js"></script><script src="review.js"></script><script src="badges.js"></script><script src="app.js"></script></body></html>
