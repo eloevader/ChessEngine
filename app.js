@@ -2912,6 +2912,8 @@
     const tv = el("article");
     tv.id = "tv";
     document.body.append(tv);
+    let photos = localStorage.getItem("watchPhotos") !== "off";
+    if (location.hostname.endsWith(".github.io") && !localStorage.getItem("watchPhotos")) photos = false;
     let entries = [], chosen, detail, round, games = [], current2, ply = null, flipped = false;
     let tab = "Games", generation = 0, query = "", limit = 6, seed = 0, refreshed = 0, busy = false;
     let theme = localStorage.getItem("watchTheme") || JSON.parse(localStorage.getItem("boardSettings") || "{}").theme || "wood";
@@ -2920,7 +2922,7 @@
     function person(p) {
       const row = el("span", "person"), avatar2 = el("span", "portrait", p.name.charAt(0));
       const pic = detail.photos?.[p.id];
-      if (pic?.small) avatar2.append(photo(pic.small, pic.credit));
+      if (photos && pic?.small) avatar2.append(photo(pic.small, pic.credit));
       row.append(avatar2);
       if (p.title) row.append(el("b", "", p.title));
       row.append(el("strong", "", p.name));
@@ -2939,7 +2941,7 @@
         art.append(image);
       }
       cover.append(art);
-      if (t.image) cover.append(photo(t.image));
+      if (photos && t.image) cover.append(photo(t.image));
       return cover;
     }
     function home() {
@@ -2949,6 +2951,16 @@
       tv.replaceChildren();
       const heading = el("div", "tvRow");
       heading.append(el("h1", "", "Watch chess"), button("Refresh", directory), link("Chess.com Events \u2197", "https://www.chess.com/events"));
+      const label = el("label"), toggle = el("input");
+      toggle.type = "checkbox";
+      toggle.checked = photos;
+      toggle.onchange = () => {
+        photos = toggle.checked;
+        localStorage.setItem("watchPhotos", photos ? "on" : "off");
+        paint(search2.value.toLowerCase());
+      };
+      label.append(toggle, " Event and player photos from Lichess");
+      heading.append(label);
       const search2 = el("input");
       search2.type = "search";
       search2.placeholder = "Search events or locations";
@@ -3004,6 +3016,7 @@
     async function open(entry) {
       const token = ++generation;
       chosen = entry;
+      busy = false;
       cache2.clear();
       lastSeen.clear();
       query = "";
@@ -3026,7 +3039,7 @@
       detail = data || { tour: entry.tour, rounds: [entry.round] };
       const rounds = detail.rounds;
       if (data?.tour) entry = { ...entry, tour: data.tour };
-      round = rounds.find((r) => r.ongoing) || rounds.find((r) => r.id === entry.round.id) || rounds.find((r) => r.id === detail.defaultRoundId) || rounds.at(-1) || entry.round;
+      round = rounds.find((r) => r.ongoing) || rounds.find((r) => r.id === entry.round.id) || rounds.filter((r) => r.finished).at(-1) || rounds.find((r) => r.id === detail.defaultRoundId) || rounds.at(-1) || entry.round;
       if (!round?.id) {
         tv.append(el("p", "", "Rounds have not yet been announced."));
         return;

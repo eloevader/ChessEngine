@@ -84,7 +84,10 @@ globalThis.historyRunner=(()=>{
       s.status='Complete';
     }catch(e){
       s.status='Paused';
-      if(!signal.aborted)s.error=e.message;
+      
+    if(!signal.aborted)s.error=e instanceof TypeError||e.message.includes('404')
+      ?'Archive unavailable. Check the username or use Import PGN or backup. You can resume the job later.'
+      :e.message;
     }finally{
       engines.forEach(e=>e.worker.terminate());
       await publish(s);
