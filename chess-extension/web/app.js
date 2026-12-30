@@ -1,4 +1,4 @@
-import {boardEffects} from './effects.js';
+import {premoveSound,boardEffects} from './effects.js';
 import {Chess} from 'chessops/chess';
 import {keyboard,promotionIcon,centerPicker,handlePromotion} from './controls.js';
 import {makeSan,parseSan} from 'chessops/san';
@@ -26,7 +26,8 @@ let node=root(),mode='setup',variant='standard',side='white',mine='white',orient
 let queue=[],result='',epoch=0,choice,gameStart=null,resume=null,shown;
 const cache=new Map();
 let batchToken=0;
-const effect=boardEffects(()=>prefs.sounds&&(mode==='play'||section==='puzzles'));
+const effect=boardEffects(()=>prefs.sounds&&section==='puzzles');
+const queueSound=premoveSound(()=>prefs.sounds);
 const audio=Object.fromEntries(['Move','Capture','Castle','Check','Checkmate'].map(name=>[name,new Audio('sounds/'+name+'.mp3')]));
 function cue(san){
  if(!prefs.sounds)return;
@@ -108,11 +109,19 @@ const keys=keyboard($('stage'),()=>mode!=='setup'&&!result&&(mode!=='extra'||act
  const waiting=mode==='play'&&node.pos.turn!==mine;
  if(waiting&&!prefs.premoves)return false;
  const p=waiting?shown.clone():shown;
- if(waiting){p.turn=mine;p.epSquare=undefined}
+ if(waiting){
+   p.turn=mine;p.epSquare=undefined;
+   // Parse capture notation against the anticipated target (e.g. Bxa7).
+   const capture=code.match(/x([a-h][1-8])/i);
+   if(capture){
+     const square=parseSquare(capture[1].toLowerCase());
+     if(p.board[mine].has(square)&&!p.board.king.has(square))p.board.set(square,{color:opposite(mine),role:'pawn'});
+   }
+ }
  const m=parseUci(code.toLowerCase())||parseSan(p,code)||parseSan(p,code.replace(/^[kqrbn]/,c=>c.toUpperCase()));
  if(!m||m.from==null||p.board.get(m.from)?.color!==p.turn)return false;
  const from=makeSquare(m.from),to=makeSquare(m.to);
- if(waiting?!premoveDests(p,mine,variant).get(from)?.includes(to):!p.isLegal(m)&&!(p.board.get(m.from).role==='pawn'&&p.isLegal({...m,promotion:'queen'})))return false;
+ if(waiting?!premoveDests(shown,mine,variant).get(from)?.includes(to):!p.isLegal(m)&&!(p.board.get(m.from).role==='pawn'&&p.isLegal({...m,promotion:'queen'})))return false;
  if(m.promotion&&(!['queen','knight','bishop','rook'].includes(m.promotion)||p.board.get(m.from).role!=='pawn'||(m.to>=8&&m.to<56)))return false;
  onMove(from,to,m.promotion);return true;
 });
@@ -170,7 +179,9 @@ function onMove(from,to,promote){
    if(promotion)m.promotion=promotion;
    if(queued){
      if(prefs.premoves&&queue.length<10&&piece.color===mine){
-       queue.push(m);effect('premove');
+       const castle=piece.role==='king'&&Object.values(shown.castles.rook[mine]).includes(m.to);
+       if(!castle&&shown.board[mine].has(m.to))m.recapture=true;
+       queue.push(m);queueSound();
      }
      draw();
    }else if(node.pos.isLegal(m))play(m);else draw();
@@ -297,7 +308,8 @@ function play(move,executing=false){
      // Commit the reply and premove in one paint. The intermediate node
      // remains in history, but would rewind the projected pieces on screen.
      const next=queue.shift();
-     if(node.pos.isLegal(next))return play(next,true);
+     const targetReady=!next.recapture||node.pos.board[opposite(mine)].has(next.to);
+     if(targetReady&&node.pos.isLegal(next))return play(next,true);
      queue=[];cg.cancelMove();remember();render();
      $('tip').textContent='Queue cleared. The next move became illegal.';
      return;

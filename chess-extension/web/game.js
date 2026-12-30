@@ -72,12 +72,15 @@ export function premoveDests(p,color,variant='standard'){
    options.add(from+d);
    if((from>>3)===(d>0?1:6))options.add(from+d*2);
   }
-  const dest=[...options].filter(to=>to>=0&&to<64&&!p.board[color].has(to));
+  // A friendly piece may be captured before our turn. Only diagonal
+  // pawn moves can recapture, and the king can never be a target.
+  const dest=[...options].filter(to=>to>=0&&to<64&&!p.board.king.has(to)&&
+    (!p.board[color].has(to)||piece.role!=='pawn'||from%8!==to%8));
   if(piece.role==='king')for(const side of ['a','h']){
     const rook=p.castles.rook[color][side];
     if(rook==null||!p.board[color].has(rook)||!p.board.rook.has(rook))continue;
     if(p.castles.path[color][side].intersects(p.board.occupied))continue;
-    dest.push(rook);
+    if(!dest.includes(rook))dest.push(rook);
     if(variant!=='960')dest.push(kingCastlesTo(color,side));
   }
   map.set(makeSquare(from),dest.map(makeSquare));
@@ -90,7 +93,17 @@ export function projected(pos,queue,color){
  for(const move of queue){
    // A reply may have captured the source of a later premove.
    if(!p.board[color].has(move.from))break;
-   p.turn=color;p.play(move);valid++;
+   p.turn=color;
+   // Chessops interprets a king moving onto any friendly piece as
+   // castling. Remove the prospective victim in the preview only.
+   if(p.board[color].has(move.to)){
+     const castle=p.board.king.has(move.from)&&Object.values(p.castles.rook[color]).includes(move.to);
+     if(!castle){
+       p.castles.discardRook(move.to);
+       p.board.take(move.to);
+     }
+   }
+   p.play(move);valid++;
  }
  p.turn=opposite(color);
  return {position:p,valid};
