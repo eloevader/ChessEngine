@@ -27,3 +27,13 @@ header nav a:last-child{margin-left:auto;font-size:21px}
 @media(max-width:790px){header nav{height:54px;font-size:14px}header nav .active{line-height:54px}header nav .brand img{width:32px;height:32px}}
 @media(max-width:580px){header nav{font-size:clamp(11px,3.25vw,15px);justify-content:space-between;gap:0;padding:0 7px}header nav .brand img{width:25px;height:25px}header nav a:last-child{margin:0;font-size:17px}.importBar{justify-content:start}}
 @media(min-width:791px){.practicing #preview{position:sticky;top:0;align-self:start;margin:0}}
+
+.notation{display:flex;align-items:center;gap:7px;margin:5px 0;flex-wrap:wrap}
+.notation input{flex:1;min-width:90px;padding:7px 10px;border:1px solid var(--line);border-radius:7px;color:inherit;background:#18201f;font:14px system-ui}
+.notation button{padding:6px 11px}.notation small{color:#ffaf98}.notation small:empty{display:none}
+#promote{position:fixed;margin:0;inset:auto;transform:translate(-50%,-50%);width:min(88vw,335px);padding:10px;background:#202b29;border:1px solid #5f7771;border-radius:14px;box-shadow:0 8px 32px #0008;z-index:200}
+#promote button[data-key]{flex:1;min-width:0;background:#dce6dd;padding:4px;border-radius:9px}
+#promote button[data-key]:hover{background:var(--mint)}
+#promote img{width:100%;display:block;aspect-ratio:1}
+cg-board square.current-premove{background:#ff77789c}
+#promote button:not([data-key]){width:100%}

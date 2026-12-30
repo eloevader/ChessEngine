@@ -25,6 +25,28 @@ for(const name of ['insights','practice','insights-store','history-panel','histo
     if(!signal.aborted)s.error=e instanceof TypeError||e.message.includes('404')
       ?'Archive unavailable. Check the username or use Import PGN or backup. You can resume the job later.'
       :e.message;`);
+ if(name==='practice'){
+   js=js.replace('      chooser.append(button);',`
+      if(move)promotionIcon(button,board.turn(),move.promotion.toUpperCase());
+      chooser.append(button);
+      centerPicker(chooser,root);`).replace("  return ()=>{active=false;",`
+  const entry=keyboard(q('training'),ready,text=>{
+    const moves=board.moves({verbose:true});
+    const match=moves.find(v=>v.lan===text.toLowerCase()||v.san.replace(/[+#]$/,'')===text.replace(/[+#]$/,''));
+    if(match){submit(match.lan);return true}
+    if(moves.some(v=>v.promotion&&v.from+v.to===text)){choose(text.slice(0,2),text.slice(2));return true}
+    return false;
+  });
+  const picker=q('promote');
+  const place=()=>{if(!picker.hidden)centerPicker(picker,root)};
+  const promoteKey=e=>{if(!picker.hidden)handlePromotion(e,picker)};
+  window.addEventListener('scroll',place,true);
+  window.addEventListener('resize',place);
+  document.addEventListener('keydown',promoteKey);
+  return ()=>{entry.destroy();window.removeEventListener('scroll',place,true);window.removeEventListener('resize',place);document.removeEventListener('keydown',promoteKey);active=false;`);
+   await build({stdin:{contents:"import {keyboard,centerPicker,promotionIcon,handlePromotion} from './controls.js';\n"+js,resolveDir:process.cwd()},outfile:out+name+'.js',bundle:true,format:'iife',target:'es2021'});
+   continue;
+ }
  write(out+name+'.js',js);
 }
 write(out+'insights-import.js',src('insights-import.js').replace("await crypto.subtle.digest('SHA-256',new TextEncoder().encode(seed))","webHash(seed)"));

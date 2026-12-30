@@ -30,7 +30,10 @@ try{
  p.on('pageerror',e=>{console.log(e.message);errors.push(e.message)});
  p.on('console',m=>{if(m.type()==='error')console.log(m.text().slice(0,160))});
  const base='http://127.0.0.1:4813/';
+ await p.addInitScript(()=>{window.cues=[];const original=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(){window.cues.push(this.src);return original.call(this)}});
  await p.goto(base);
+ async function typeMove(code){await p.keyboard.type(code);await p.keyboard.press('Enter')}
+ assert(await p.locator('#meter').isVisible());
  const click=id=>p.click('#'+id);
  async function move(code){
    const b=await p.locator('cg-board').boundingBox();
@@ -38,8 +41,8 @@ try{
    await p.mouse.move(...xy(code));await p.mouse.down();await p.mouse.move(...xy(code.slice(2)),{steps:3});await p.mouse.up();await p.waitForTimeout(42);
  }
  await p.screenshot({path:'desktop.png'});
- await click('start');await move('e2e4');await move('g1f3');await move('b1c3');
- console.log('queued',await p.textContent('#queue'),await p.textContent('#error'));
+ await p.click('#bots button:last-child');await click('start');assert(await p.locator('#meter').isHidden());await typeMove('e4');await typeMove('g1f3');await move('b1c3');
+ console.log('queued',await p.textContent('#history'),await p.textContent('#queue'),await p.textContent('#error'));
  assert.equal(await p.locator('.queued').count(),2);
  await p.waitForFunction(()=>document.querySelectorAll('#history button').length>=6);
  console.log('played',await p.textContent('#history'));
@@ -47,6 +50,11 @@ try{
  await p.waitForSelector('#lines button');
  await p.waitForSelector('#board .badge');
  console.log('evaluation',await p.textContent('#meter'),await p.textContent('#grade'));
+ await click('load');await p.fill('#text','7k/P7/8/8/8/8/8/7K w - - 0 1');await click('apply');await move('a7a8');
+ await p.waitForSelector('#promote img');assert.equal(await p.locator('#promote img').count(),4);
+ const picker=await p.locator('#promote').boundingBox(),boardRect=await p.locator('#board').boundingBox();
+ assert(Math.abs(picker.x+picker.width/2-boardRect.x-boardRect.width/2)<2);
+ await p.keyboard.press('n');await p.waitForSelector('#history button');assert.match(await p.innerText('#history'),/=N/);
  await click('reset');await move('d2d4');await click('back');await move('e2e4');await click('back');
  assert.equal(await p.locator('#branches button').count(),2);
  await click('load');await p.fill('#text','1. e4 e5 2. Nf3 Nc6 *');await click('apply');
@@ -95,21 +103,27 @@ try{
  await p.goto(base+'#analysis');await click('settings');await p.selectOption('#animation','arcade');await click('threats');await click('bestArrow');await click('legal');await p.click('#preferences button');
  await p.waitForSelector('#danger:has-text("If you pass")');await move('e2e4');
  await p.waitForSelector('.moveGlyph');await p.waitForSelector('#board .badge');
- let updated=false;
+ let updated=false,liveReply=false;
  await p.route('https://lichess.org/api/**',async route=>{
    const u=route.request().url();
    const sample={puzzle:{id:'one',rating:1200,solution:['e2e4','e7e5','g1f3'],fen:'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'}};
    if(u.endsWith('/abcd.pgn'))await new Promise(resolve=>setTimeout(resolve,1200));
    if(u.endsWith('/second'))return route.fulfill({json:{tour:{name:'Previous stage',id:'second'},rounds:[{name:'Final',id:'stage2',ongoing:true}]}});
-   if(u.endsWith('.pgn'))return route.fulfill({body:'[White "Alice"]\n[Black "Bob"]\n\n1. e4 { [%clk 0:03:00] } e5 { [%clk 0:02:59] } '+(updated?'2. Bc4 ':'')+'*\n\n[White "Eve"]\n[Black "Meg"]\n[Result "1-0"]\n\n1. d4 d5 1-0',contentType:'text/plain'});
+   if(u.endsWith('.pgn'))return route.fulfill({body:'[White "Alice"]\n[Black "Bob"]\n\n1. e4 { [%clk 0:03:00] } e5 { [%clk 0:02:59] } '+(liveReply?'2. Bc4 Nf6 ':updated?'2. Bc4 ':'')+'*\n\n[White "Eve"]\n[Black "Meg"]\n[Result "1-0"]\n\n1. d4 d5 1-0',contentType:'text/plain'});
    const tour={name:'Open',id:'open'},round={name:'Final',id:'abcd',ongoing:true};
    await route.fulfill({json:u.endsWith('broadcast/open')?{tour,rounds:[round],group:{name:'Open',tours:[tour,{id:'second',name:'Previous stage'}]}}:u.includes('broadcast')?{active:[{tour,round},{tour:{name:'Championship',dates:[Date.now()+600000]},round:{name:'Semifinals',startsAt:Date.now()+600000}}],upcoming:[{tour:{name:'Future'},round:{name:'Open'}}],past:{currentPageResults:[{tour:{name:'Finished'},round:{name:'End'}}]}}:u.includes('batch')?{puzzles:[{game:{pgn:'e4 e5'},puzzle:{id:'test',rating:999,solution:['g1f3']}}]}:sample});
  });
  await p.goto(base+'?mode=puzzles');await p.click('text=Daily puzzle');await p.waitForSelector('#actions button');
- await move('e2e4');await p.waitForSelector('text=Keep going');await move('g1f3');await p.waitForSelector('text=Solved!');
+ assert(await p.locator('#meter').isHidden());await typeMove('d4');await p.waitForSelector('.puzzleReview.exploring #meter');assert.match(await p.textContent('#puzzleResult'),/Wrong/);
+ await typeMove('d5');assert.match(await p.textContent('#history'),/d5/);
+ await p.click('text=Retry puzzle');await p.waitForSelector('#actions button');
+ await move('e2e4');await p.waitForSelector('text=Keep going');await move('g1f3');await p.waitForSelector('text=Solved!');assert.equal(await p.textContent('#attempts .correct'),'✓');
  for(const title of ['Puzzle Rush · 3 min','Puzzle Streak']){
    await p.click('text=All modes');await p.click('text='+title);await p.waitForSelector('text=White to move');await move('g1f3');await p.waitForSelector('text=Solved!');
  }
+ await p.click('text=All modes');await p.click('text=Puzzle Rush · 3 min');await p.waitForSelector('text=White to move');await typeMove('d4');await p.waitForSelector('#attempts .wrong');assert.equal(await p.textContent('#attempts .wrong'),'✕');
+ await p.click('text=All modes');await p.click('text=Puzzle Streak');await p.waitForSelector('text=White to move');
+ await typeMove('d4');await p.waitForSelector('.puzzleReview #meter');assert.match(await p.innerText('#puzzleResult'),/Streak ended/);
  await p.goto(base+'?mode=watch');await p.waitForSelector('.event');
  const sections=p.locator('.events');
  assert.match(await sections.nth(0).textContent(),/Championship/);
@@ -118,15 +132,15 @@ try{
  assert.match(await sections.nth(2).textContent(),/Finished/);
  await p.locator('.event').filter({hasText:'Open'}).first().click();await p.selectOption('#stagePicker','second');await p.waitForSelector('.match');await p.click('text=Bird’s view');
  await p.waitForSelector('.running');assert.equal(await p.locator('.tvBoard').count(),2);
- await p.click('text=Shuffle colors');await p.locator('.mini').first().click();assert.match(await p.textContent('#played'),/e5/);
- await click('prevMove');assert.match(await p.textContent('#played'),/e4/);await click('follow');assert.match(await p.textContent('#played'),/e5/);
+ await click('birdEval');await p.waitForSelector('.birdMeter');assert.equal(await p.locator('.birdMeter').count(),2);await p.click('text=Shuffle colors');await p.locator('.mini').first().click();assert.match(await p.textContent('#played'),/e5/);
+ await click('prevMove');assert.equal(await p.evaluate(()=>cues.length),1);assert.match(await p.textContent('#played'),/e4/);await click('follow');assert.match(await p.textContent('#played'),/e5/);
  await p.setViewportSize({width:1370,height:730});
  await p.waitForTimeout(220);
  const before=await p.locator('#board').boundingBox();
  assert(before.x<30 && before.y+before.height<730);
- await move('g1f3');await p.waitForSelector('#returnLive');
+ await typeMove('Nf3');await p.waitForSelector('#returnLive');
  assert.match(await p.textContent('#history'),/Nf3/);
- updated=true;await p.click('#tv button:text-is("Refresh")');
+ updated=true;
  await p.waitForSelector('#played:has-text("Bc4")');
  assert.match(await p.textContent('#history'),/Nf3/);
  await p.evaluate(()=>{const pane=document.querySelector('aside');pane.scrollTop=pane.scrollHeight;window.scrollTo(0,document.body.scrollHeight)});
@@ -135,8 +149,14 @@ try{
  assert.equal((await p.locator('#board').boundingBox()).y,before.y);
  await p.screenshot({path:'variation.png'});
  await click('returnLive');await p.waitForSelector('#played:has-text("Bc4")');
- assert(await p.locator('#workspace').isHidden());
+ assert(await p.locator('#workspace').isHidden());assert(await p.locator('#meter').isVisible());
  await p.screenshot({path:'live.png'});
+ const priorSounds=await p.evaluate(()=>cues.length);
+ liveReply=true;
+ await p.waitForSelector('#played:has-text("Nf6")',{timeout:15000});
+ await p.waitForTimeout(300);assert.equal(await p.evaluate(()=>cues.length),priorSounds+1);
+ await p.locator('.relayMoves button').first().click();
+ assert.match(await p.textContent('#played'),/e4/);
  await p.click('text=Standings');await p.waitForSelector('.match:has-text("1 pts")');
  await p.click('text=Results');assert.equal(await p.locator('.match').count(),1);
  await p.click('text=Schedule');await p.waitForSelector('.match:has-text("Final")');

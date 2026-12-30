@@ -39,7 +39,8 @@ function decode(game){
    const side=n.pos.turn;
    n=advance(n,m,'standard');n.time={...n.parent.time};
    for(const note of item.comments||[]){
-     const seconds=parseComment(note).clock;
+     const {clock:seconds,evaluation}=parseComment(note);
+     if(evaluation)n.score=evaluation.mate!=null?{mate:evaluation.mate}:{cp:Math.round(100*evaluation.pawns)};
      if(seconds!=null)n.time[side]=seconds;
    }
  }
@@ -71,6 +72,26 @@ export function watch(request,state,broadcast){
  state.move=m=>broadcast.analyze(m);
  document.querySelector('main').hidden=true;
  const tv=el('article');tv.id='tv';document.body.append(tv);
+ let birdEval=localStorage.getItem('birdEval')==='on',birdToken=0,retryAt=0;
+ function birdMeter(n){
+   const bar=el('span','birdMeter'),fill=el('i');
+   bar.append(fill);
+   function paint(score){
+     const pct=score?.mate!=null?(score.mate>0?100:0):100/(1+Math.exp(-.00368208*(score?.cp||0)));
+     fill.style.height=pct+'%';
+     bar.title=!score?'Evaluating…':score.mate!=null?'M'+score.mate:(score.cp/100).toFixed(2);
+     bar.setAttribute('aria-label',bar.title);
+   }
+   paint(n.score);
+   if(!n.score)bar.run=async()=>paint(await broadcast.score(n));
+   return bar;
+ }
+ async function evaluateBirds(list,token){
+   for(const bar of list.querySelectorAll('.birdMeter')){
+     if(token!==birdToken||!bar.isConnected||current||document.hidden)return;
+     if(bar.run)try{await bar.run()}catch{bar.title='Engine unavailable'}
+   }
+ }
  let photos=localStorage.getItem('watchPhotos')!=='off';
  if(location.hostname.endsWith('.github.io')&&!localStorage.getItem('watchPhotos'))photos=false;
  let entries=[],chosen,detail,round,games=[],current,ply=null;
@@ -193,12 +214,25 @@ export function watch(request,state,broadcast){
    generation++;busy=false;round=r;$('round').value=r.id;current=null;tab='Games';query='';games=cache.get(r.id)||[];refreshed=0;render();refresh();
  }
  async function refresh(force=false){
-   if(!chosen||busy)return;
+   if(!chosen||busy||Date.now()<retryAt)return;
    const token=generation;
    busy=true;$('sync').textContent='Updating…';
    try{
      const fresh=round.finished&&cache.has(round.id)&&!force?cache.get(round.id):await fetchRound(round.id);
      if(token!==generation)return;
+     const previous=current&&games.find(g=>g.id===current);
+     const incoming=current&&fresh.find(g=>g.id===current);
+     if(previous&&incoming&&ply===null&&!broadcast.analyzing){
+       const before=decode(previous),after=decode(incoming);
+       if(after.length>before.length&&before.every((n,i)=>n.code===after[i].code)){
+         const moves=after.slice(before.length);
+         if(moves.length>4)broadcast.cue(moves.at(-1).san);
+         else moves.forEach((n,i)=>setTimeout(()=>{
+           if(generation===token&&current===incoming.id&&ply===null&&!broadcast.analyzing&&!document.hidden)broadcast.cue(n.san);
+         },i*190));
+       }
+     }
+     if(previous&&!incoming){$('sync').textContent='Waiting for board update…';return}
      games=fresh;cache.set(round.id,games);refreshed=Date.now();
      $('sync').textContent='Updated '+new Date().toLocaleTimeString();
      if(broadcast.analyzing){
@@ -219,11 +253,14 @@ export function watch(request,state,broadcast){
        }
      }
      else if(tab==='Standings')standings();
-   }catch{if(token===generation)$('sync').textContent='Update failed · retry later'}
+    }catch(err){if(token===generation){
+     if(err.message.includes('429'))retryAt=Date.now()+60000;
+     $('sync').textContent='Update failed · retrying automatically';
+   }}
    finally{if(token===generation)busy=false}
  }
  function render(){
-   if(!current)leaveBoard();
+   birdToken++;if(!current)leaveBoard();
    for(const b of $('tabs').children)b.setAttribute('aria-pressed',b.textContent===tab);
    const body=$('tvBody');body.replaceChildren();
    if(tab==='Schedule'){
@@ -248,6 +285,9 @@ export function watch(request,state,broadcast){
      const count=el('select');count.ariaLabel='Boards';
      for(const i of [2,4,6,9,12])count.add(new Option(i+' boards',i));
      count.value=limit;count.onchange=()=>{limit=+count.value;paint()};controls.append(count);palette(controls);
+     const label=el('label'),check=el('input');check.type='checkbox';check.id='birdEval';check.checked=birdEval;
+     check.onchange=()=>{birdEval=check.checked;localStorage.setItem('birdEval',birdEval?'on':'off');paint()};
+     label.append(check,'Evaluation bars');controls.append(label);
    }
    function paint(){
      const items=games.filter(g=>(tab!=='Results'||g.result!=='*')&&(g.white.name+' '+g.black.name).toLowerCase().includes(query.toLowerCase()));
@@ -260,6 +300,7 @@ export function watch(request,state,broadcast){
          const b=button('',()=>select(g),'mini');
          b.append(frame(g,null,false));list.append(b);
        }
+       if(birdEval)evaluateBirds(list,++birdToken);
      }else for(const g of items){
        const row=button('',()=>select(g),'match');
        row.append(person(g.white),el('b','',g.result==='*'?(round.ongoing?'Live':'vs'):g.result),person(g.black));list.append(row);
@@ -309,7 +350,9 @@ export function watch(request,state,broadcast){
      broadcast.attach({id:g.id,node:n,players,follow,following,status});
      return follow;
    }
-   box.append(strip(flip?'white':'black'),board(n,color,flip),strip(flip?'black':'white'));
+   const surface=el('div','birdSurface');surface.append(board(n,color,flip));
+   if(birdEval)surface.append(birdMeter(n));
+   box.append(strip(flip?'white':'black'),surface,strip(flip?'black':'white'));
    const played=el('small','',(n.san?n.number+' '+n.san:'Starting position')+' · '+(index!==null?'Replay':g.result==='*'?'Following':g.result));
    if(current)played.id='played';box.append(played);return box;
  }
@@ -328,15 +371,19 @@ export function watch(request,state,broadcast){
    const played=el('strong','',(n.san?n.number+' '+n.san:'Starting position')+' · '+(ply!==null?'Replay':g.result==='*'?'Following':g.result));
    played.id='played';
    const tools=el('div','tvRow watchSteps');
+   function seek(index){
+     if(index!==at)broadcast.cue(g.nodes[index===at-1?at:index].san||g.nodes[at].san);
+     ply=index;render();
+   }
    function step(text,id,index){
-     const b=button(text,()=>{ply=index;render()});b.id=id;b.disabled=index===at;tools.append(b);
+     const b=button(text,()=>seek(index));b.id=id;b.disabled=index===at;tools.append(b);
    }
    step('‹ Back','prevMove',Math.max(0,at-1));step('Next ›','step',Math.min(end,at+1));
-   const latest=button('Follow',follow);latest.id='follow';
+   const latest=button('Follow',()=>{if(at!==end)broadcast.cue(g.nodes[end].san);follow()});latest.id='follow';
    tools.append(latest,button('Analyze',()=>broadcast.analyze()));
    const moves=el('div','relayMoves');
    g.nodes.slice(1).forEach((m,i)=>{
-     const b=button((i%2===0?m.number+' ':'')+m.san,()=>{ply=i+1;render()});
+     const b=button((i%2===0?m.number+' ':'')+m.san,()=>seek(i+1));
      b.setAttribute('aria-pressed',i+1===at);moves.append(b);
    });
    list.append(played,tools,moves,el('small','relayInfo','Move a piece to explore a variation. ≈ Clocks are estimates from the broadcast.'));
@@ -379,8 +426,19 @@ export function watch(request,state,broadcast){
    }
    if(!points.size)body.append(el('p','','No completed games loaded.'));
  }
+ document.addEventListener('keydown',event=>{
+   if(!current||broadcast.analyzing||event.target.closest('input,textarea,select,[contenteditable]')||document.querySelector('dialog[open]'))return;
+   if(event.key==='ArrowLeft')$('prevMove')?.click();
+   if(event.key==='ArrowRight')$('step')?.click();
+ });
  directory();
  setInterval(tick,500);
- setInterval(()=>{if(chosen&&$('sync')&&!document.hidden&&!round?.finished&&tab!=='Schedule'&&tab!=='Standings')refresh()},15000);
+ function autoRefresh(){
+   if(!chosen||!$('sync')||document.hidden||!round||tab==='Schedule'||tab==='Standings')return;
+   if(!round.finished||games.some(g=>g.result==='*'))refresh(true);
+ }
+ setInterval(autoRefresh,6000);
+ document.addEventListener('visibilitychange',autoRefresh);
+ window.addEventListener('pageshow',autoRefresh);
 }
 

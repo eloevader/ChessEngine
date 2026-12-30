@@ -16,7 +16,7 @@ Bot presets use Stockfish with adjustable strength, without an Elo guarantee. Ga
 
 ## Training, studies and broadcasts
 
-Puzzles uses the public Lichess daily and mixed puzzle feeds. Rush runs for 3 or 5 minutes with three misses allowed before the run ends. Streak stops on the first miss. Records are local. Watch prioritizes ongoing Lichess broadcasts and checks the selected round every 15 seconds while visible. Back and Next pause following, and Follow jumps to the newest move. Chess.com Events opens separately.
+Puzzles uses the public Lichess daily and mixed puzzle feeds. Rush runs for 3 or 5 minutes with three misses allowed before the run ends. Streak stops on the first miss. Records are local. Watch prioritizes ongoing Lichess broadcasts and checks the selected round every six seconds while visible. Back and Next pause following, and Follow jumps to the newest move. Chess.com Events opens separately.
 
 In Analyze, use Studies to save a named chapter with variations. Write notes at individual positions and use Save chapter before leaving. Chapters live in this browser separately from Insights backups.
 
@@ -27,6 +27,10 @@ Time controls are minutes plus seconds per move. Timed games disable takebacks a
 Open the gear to configure destinations, click or drag input, highlights, annotations, animation, engine arrows and classification badges. Threats are calculated by giving the opponent a hypothetical turn without en passant. This is unavailable while in check. Review line classifies the selected standard line.
 
 Watch uses Lichess broadcast metadata and PGNs. The schedule uses browser local time. Standings initially count loaded rounds. Include all played rounds fetches remaining broadcast results sequentially. This points table excludes byes and tie-breaks. Use the official standings link where available. Missing portraits and event art fall back to initials and chess art. Bird’s view shows the highest rated pairings with unfinished games first. Clock estimates use PGN clock annotations and elapsed time since observing the position. No estimate is made when clock data is missing.
+
+On a playable board, type a move such as e4, Nf3, e2e4 or a7a8q and press Enter. While the promotion picker is open use Q, R, B or N. In Watch, use the left and right arrows to replay moves. A move on a single broadcast board starts a private variation. Use Back to live to return. Bird’s view can show evaluation bars using broadcast evaluations and local Stockfish when needed.
+
+Daily and Streak mistakes open analysis. Before mistake returns to the decision point. Rush and Streak keep an attempt trail for the current run.
 
 ## GitHub Pages
 
