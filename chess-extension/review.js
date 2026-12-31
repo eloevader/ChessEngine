@@ -558,7 +558,22 @@ globalThis.createMoveReview = function createMoveReview(Chess) {
     return cushion>999?'inaccuracy':cushion>700?'mistake':'blunder';
   }
 
-  function review({before,after,positionAfter,serverAfter,fenBefore,fenAfter,played,previousTo,previousCaptureTo,previousBefore,previousPlayed,previousLoss,lines=[],rating:rawRating,site,speed}) {
+  // Compare consecutive opportunities on this branch, never across games.
+  // The two intervening moves must leave both pieces in place. Recheck the
+  // capture in each position rather than trusting cached PV coordinates.
+  function sameCapture(firstFen,lastFen,first,last,move1,move2) {
+    const code=first?.moves?.[0];
+    if (!code || code!==last?.moves?.[0] || !firstFen || !lastFen || !move1 || !move2) return;
+    const from=code.slice(0,2),to=code.slice(2,4);
+    if ([move1,move2].some(m=>[from,to].includes(m.slice(0,2)) || [from,to].includes(m.slice(2,4)))) return;
+    try {
+      const [a,b]=[firstFen,lastFen].map(fen=>new Chess(fen).move({from,to,promotion:code[4]}));
+      if (a.color===b.color && a.piece===b.piece && a.captured===b.captured &&
+          value[b.captured]>=3 && !b.promotion) return b.san;
+    } catch { /* Stale move or missing position. */ }
+  }
+
+  function review({twoBack,previousFen,before,after,positionAfter,serverAfter,fenBefore,fenAfter,played,previousTo,previousCaptureTo,previousBefore,previousPlayed,previousLoss,lines=[],rating:rawRating,site,speed}) {
     if (!before || !after || (before.cp == null && before.mate == null) ||
         (after.cp == null && after.mate == null)) return {tag:'?',loss:0};
     const sign = fenBefore.split(' ')[1] === 'w' ? 1 : -1;
@@ -583,6 +598,25 @@ globalThis.createMoveReview = function createMoveReview(Chess) {
     const answer = tag => ({tag,loss});
     const negative=negativeGrade(before,after,sign);
     if (negative) {
+      // Scores are still raw. Only the aggregate omits a repeated error.
+      // Keep new forced mates and moves that turn a viable fallback into
+      // a losing position independent from the missed material gain.
+      const earlier=twoBack?.score;
+      if (earlier && previousBefore && earlier.cp!=null && previousBefore.cp!=null &&
+          before.cp!=null && after.cp!=null && positionAfter?.mate==null &&
+          earlier.moves?.[0]!==twoBack.played && previousBefore.moves?.[0]!==previousPlayed &&
+          first?.moves?.[0]!==played &&
+          negativeGrade(earlier,previousBefore,sign) && negativeGrade(previousBefore,before,-sign)) {
+        const prior=points(previousBefore);
+        const take=points(earlier)>=.70 && a>=.70 && b>=.35 &&
+          (!Number.isFinite(positionAfter?.cp)||points(positionAfter)>=.35) &&
+          sameCapture(twoBack.fen,fenBefore,earlier,first,twoBack.played,previousPlayed);
+        const exposed=prior<=.30 && b<=.30 && positionAfter?.cp!=null && points(positionAfter)<=.30 &&
+          sameCapture(previousFen,fenAfter,previousBefore,positionAfter,previousPlayed,played);
+        if (take || exposed) return {...answer('miss'),repeatedOpportunity:true,
+          explanation:'Overlooked — '+(take?take+' was still available.':'Your opponent could still play '+exposed+'.')+
+            ' The same opportunity was missed on the previous turn.'};
+      }
       // All three positions use the current mover's perspective. A miss
       // requires a new win on the immediately preceding ply, then its loss.
       const bestMove=first?.moves?.[0];

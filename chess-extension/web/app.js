@@ -398,8 +398,10 @@ function classify(current,prior,rows){
  const positionAfter=rows[0]||(p.isCheckmate()?{mate:0}:{cp:0});
  const after=played?{...played,moves:played.moves.slice(1)}:positionAfter;
  const decision=review({before,after,positionAfter,lines:prior,played:current.code,fenBefore:fen(parent.pos),fenAfter:fen(p),
+   previousFen:parent.parent&&fen(parent.parent.pos),
+   twoBack:parent.parent?.parent&&{fen:fen(parent.parent.parent.pos),played:parent.parent.code,score:parent.parent.parent.score},
    previousBefore:parent.parent?.score,previousPlayed:parent.code,previousTo:parent.last?.[1]});
- current.tag=current.ply<=30&&reviewOpenings.has(fen(p).split(' ').slice(0,4).join(' '))?'book':decision.tag;
+ current.tag=current.ply<=30&&reviewBadges.positive.includes(decision.tag)&&reviewOpenings.has(fen(p).split(' ').slice(0,4).join(' '))?'book':decision.tag;
  if(!TAG_LABEL[current.tag])current.tag=null;
  const best=parseUci(before.moves[0]);
  current.comparison=best&&parent.pos.isLegal(best)?'Played '+current.san+'  ·  Best '+makeSan(parent.pos,best)+'  '+scoreText(before):'';

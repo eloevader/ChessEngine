@@ -88,6 +88,7 @@ globalThis.startPractice=function({board,root,icon,g,m,restart}){
       after:line?{...line,moves:line.moves.slice(1)}:after,positionAfter:after,
       fenBefore:move.before,fenAfter:move.after,site:g.site,speed:g.speed,
       rating:insightData.player(g[move.color==='w'?'white':'black']).rating,
+      previousFen:previous?.move.before,twoBack:previous?.earlier,
       previousBefore:previous?.score,previousPlayed:previous?.move.lan,
       previousTo:previous?.move.to,previousCaptureTo:previous?.move.captured?previous.move.to:undefined});
     const tag=mate?'best':decision.tag;
@@ -110,7 +111,7 @@ globalThis.startPractice=function({board,root,icon,g,m,restart}){
       say(move.san+' was not the first choice. Retry from the same position.');
       return;
     }
-    previous={move,score:before,tag};
+    previous={move,score:before,tag,earlier:previous&&{fen:previous.move.before,played:previous.move.lan,score:previous.score}};
     rootScore=after;
     if(human&&!free){steps++;assisted||=help;}
     showLine(after);

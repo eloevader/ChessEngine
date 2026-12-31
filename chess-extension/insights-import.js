@@ -115,6 +115,7 @@ globalThis.insightImport=(()=>{
           const after=played?{...played,moves:played.moves.slice(1)}:positionAfter;
           const prev=plies[i-1];
           const decision=review({before,after,positionAfter,lines,fenBefore:m.before,fenAfter:m.after,
+            previousFen:prev?.before,twoBack:i>=2?{fen:plies[i-2].before,played:plies[i-2].lan,score:scores[i-2]}:undefined,
             played:m.lan,previousBefore:scores[i-1],previousPlayed:prev?.lan,previousTo:prev?.to,
             site:insightData.siteOf(id),speed:info.speed,
             previousCaptureTo:prev?.captured?prev.to:undefined,rating:insightData.player(info[m.color==='w'?'white':'black']).rating});
