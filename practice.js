@@ -214,6 +214,8 @@
         site: g.site,
         speed: g.speed,
         rating: insightData.player(g[move.color === "w" ? "white" : "black"]).rating,
+        previousFen: previous?.move.before,
+        twoBack: previous?.earlier,
         previousBefore: previous?.score,
         previousPlayed: previous?.move.lan,
         previousTo: previous?.move.to,
@@ -241,7 +243,7 @@
         say(move.san + " was not the first choice. Retry from the same position.");
         return;
       }
-      previous = { move, score: before, tag };
+      previous = { move, score: before, tag, earlier: previous && { fen: previous.move.before, played: previous.move.lan, score: previous.score } };
       rootScore = after;
       if (human && !free) {
         steps++;

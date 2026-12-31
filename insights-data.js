@@ -1,6 +1,6 @@
 // A game key is public and stable across board orientation, replay and refinement.
 globalThis.insightData=(()=>{
-  const version=2; // Bump when move rules change.
+  const version=3; // Bump when move rules change.
   const siteOf=id=>/^[a-zA-Z0-9]{8}$/.test(id)?'lichess':
     /^chesscom-(live|daily|master)-\d+$/.test(id)?'chesscom':
     /^pgn-[a-f0-9]{64}$/.test(id)?'pgn':null;

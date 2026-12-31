@@ -4551,11 +4551,13 @@
       played: current2.code,
       fenBefore: fen(parent.pos),
       fenAfter: fen(p),
+      previousFen: parent.parent && fen(parent.parent.pos),
+      twoBack: parent.parent?.parent && { fen: fen(parent.parent.parent.pos), played: parent.parent.code, score: parent.parent.parent.score },
       previousBefore: parent.parent?.score,
       previousPlayed: parent.code,
       previousTo: parent.last?.[1]
     });
-    current2.tag = current2.ply <= 30 && reviewOpenings.has(fen(p).split(" ").slice(0, 4).join(" ")) ? "book" : decision.tag;
+    current2.tag = current2.ply <= 30 && reviewBadges.positive.includes(decision.tag) && reviewOpenings.has(fen(p).split(" ").slice(0, 4).join(" ")) ? "book" : decision.tag;
     if (!TAG_LABEL[current2.tag]) current2.tag = null;
     const best = parseUci(before.moves[0]);
     current2.comparison = best && parent.pos.isLegal(best) ? "Played " + current2.san + "  \xB7  Best " + makeSan(parent.pos, best) + "  " + scoreText(before) : "";
